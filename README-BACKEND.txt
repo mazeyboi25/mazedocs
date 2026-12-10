@@ -1,13 +1,24 @@
 MazeDocs converter backend
 ==========================
 
-- The Universal Converter posts to /api on the same site. On Vercel that is
-  api/index.py, which serves the FastAPI app in server.py.
-- Vercel Functions reject request and response bodies over 4.5 MB, so on Vercel
-  (VERCEL env var set) uploads are capped at 4 MB and oversized results return
-  a clear error. GET /api reports the active limit; the page reads it.
-- LibreOffice is not available on Vercel, so legacy .doc / .ppt / .xls routes
-  are hidden there. The Dockerfile build includes LibreOffice and a 200 MB limit
-  for hosts that can run containers.
-- PDF tools (merge, organize, compress, images, scan, OCR) run in the browser and
-  never touch the server.
+Two places can run the converter (server.py):
+
+1. Container host (Railway, Render, Fly) - files up to 500 MB, all formats.
+   - Deploy this repo; the Dockerfile builds it with LibreOffice included.
+   - Optional env var MAZEDOCS_MAX_UPLOAD_MB changes the 500 MB limit.
+   - Give the service a public domain, then set CONTAINER_URL near the top of
+     the Universal Converter section in script.js to that address
+     (e.g. "https://mazedocs-converter.up.railway.app") and push.
+
+2. Vercel (api/index.py) - fallback, files up to 4 MB.
+   Vercel Functions reject request and response bodies over 4.5 MB, and
+   LibreOffice is not available there, so old .doc/.ppt/.xls are hidden.
+
+The page asks CONTAINER_URL first and falls back to the site's own /api if the
+container does not answer. GET /api reports each server's limit.
+
+Uploads and results are streamed to disk and the temporary folder is deleted
+after each job, so large files do not sit in memory.
+
+PDF tools (merge, organize, compress, images, scan, OCR) run in the browser and
+never touch either server.

@@ -22,6 +22,8 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from openpyxl import Workbook, load_workbook
 from PIL import Image
 from pdf2docx import Converter as PDFToDOCXConverter
@@ -41,7 +43,12 @@ register_heif_opener()
 ROOT = Path(__file__).resolve().parent
 ON_VERCEL = bool(os.environ.get("VERCEL"))
 # Vercel Functions reject request and response bodies over 4.5 MB; leave room for multipart overhead.
-MAX_UPLOAD_BYTES = 4 * 1024 * 1024 if ON_VERCEL else 200 * 1024 * 1024
+# Container hosts default to 500 MB; override with MAZEDOCS_MAX_UPLOAD_MB.
+MAX_UPLOAD_BYTES = (
+    4 * 1024 * 1024
+    if ON_VERCEL
+    else int(os.environ.get("MAZEDOCS_MAX_UPLOAD_MB", "500")) * 1024 * 1024
+)
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024 + 400 * 1024 if ON_VERCEL else None
 
 app = FastAPI(
@@ -55,6 +62,8 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Lets the page read the download name when the converter runs on another origin.
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -197,16 +206,21 @@ def mime_for(path: Path) -> str:
     return mapping.get(path.suffix.lower(), "application/octet-stream")
 
 
-def response_for(path: Path, download_name: str | None = None) -> Response:
+def response_for(
+    path: Path,
+    download_name: str | None = None,
+    cleanup: BackgroundTask | None = None,
+) -> Response:
     if not path.exists():
         raise RuntimeError("The converter did not produce an output file.")
 
     name = download_name or path.name
-    data = path.read_bytes()
 
-    return Response(
-        content=data,
+    # Streamed from disk so a 500 MB result never sits in memory.
+    return FileResponse(
+        path,
         media_type=mime_for(path),
+        background=cleanup,
         headers={
             # ASCII fallback plus RFC 5987 form, so names like "Résumé.pdf" don't break the header.
             "Content-Disposition": (
@@ -988,44 +1002,29 @@ async def convert_upload(
             "This conversion route requires LibreOffice.",
         )
 
-    payload = await file.read()
+    workdir = Path(tempfile.mkdtemp(prefix="mazedocs-"))
+    cleanup = BackgroundTask(shutil.rmtree, workdir, ignore_errors=True)
 
-    if not payload:
-        raise HTTPException(
-            400,
-            "The uploaded file is empty.",
-        )
-
-    if len(payload) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            413,
-            f"This file is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB converter limit.",
-        )
-
-    with tempfile.TemporaryDirectory(
-        prefix="mazedocs-"
-    ) as temporary:
-        workdir = Path(temporary)
+    try:
         input_path = workdir / f"source.{source}"
-        input_path.write_bytes(payload)
+        size = await run_in_threadpool(copy_upload, file, input_path)
+
+        if size == 0:
+            raise HTTPException(400, "The uploaded file is empty.")
 
         try:
-            output_path = convert_file(
+            # Conversions are CPU-bound; a thread keeps the server answering other requests.
+            output_path = await run_in_threadpool(
+                convert_file,
                 input_path,
                 source,
                 target,
                 workdir,
             )
         except RuntimeError as error:
-            raise HTTPException(
-                422,
-                str(error),
-            ) from error
+            raise HTTPException(422, str(error)) from error
         except Exception as error:
-            raise HTTPException(
-                500,
-                f"Conversion failed: {error}",
-            ) from error
+            raise HTTPException(500, f"Conversion failed: {error}") from error
 
         if MAX_RESPONSE_BYTES and output_path.stat().st_size > MAX_RESPONSE_BYTES:
             raise HTTPException(
@@ -1036,16 +1035,31 @@ async def convert_upload(
         final_name = output_path.name
 
         if output_path.stem.startswith("source"):
-            final_name = output_path.name.replace(
-                "source",
-                safe_stem(filename),
-                1,
-            )
+            final_name = output_path.name.replace("source", safe_stem(filename), 1)
 
-        return response_for(
-            output_path,
-            final_name,
-        )
+        return response_for(output_path, final_name, cleanup)
+    except BaseException:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+
+
+def copy_upload(file: UploadFile, destination: Path) -> int:
+    """Copy the upload to disk in chunks, stopping as soon as it passes the limit."""
+    size = 0
+
+    with destination.open("wb") as output:
+        while chunk := file.file.read(1024 * 1024):
+            size += len(chunk)
+
+            if size > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    413,
+                    f"This file is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB converter limit.",
+                )
+
+            output.write(chunk)
+
+    return size
 
 
 @app.get("/api")

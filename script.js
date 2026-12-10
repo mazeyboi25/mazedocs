@@ -7774,22 +7774,15 @@
 
 
   /*
-   * Dedicated MazeDocs conversion backend.
-   *
-   * You can still override this before script.js loads with:
-   *
-   * window.MAZEDOCS_API_BASE =
-   *   "https://another-backend.example.com";
+   * Converter server for large files (up to 500 MB).
+   * Paste the container host's address here once it is deployed, e.g.
+   * "https://mazedocs-converter.up.railway.app". Leave empty to use this
+   * site's own /api, which Vercel limits to 4 MB.
    */
-  const API_BASE =
-    String(
-      window.MAZEDOCS_API_BASE
-      ||
-      ""
-    ).replace(
-      /\/$/,
-      ""
-    );
+  const CONTAINER_URL = "";
+
+  // Whichever server answered the health check; same-origin until then.
+  let API_BASE = "";
 
 
   /* ==========================================================
@@ -8831,6 +8824,12 @@
       return;
     }
 
+    // The size limit comes from the health check, so wait for it once.
+    if (!engineChecked) {
+      checkEngine().then(() => setFile(file));
+      return;
+    }
+
 
     if (
       file.size >
@@ -9227,16 +9226,36 @@
 
   // Asks the API once which engine it has and how large an upload it accepts.
   let engineCheck = null;
+  let engineChecked = false;
+
+  async function fetchHealth(base) {
+    const response = await fetch(`${base}/api`, { headers: { Accept: "application/json" } });
+
+    if (!response.ok) {
+      throw new Error(`Converter returned ${response.status}.`);
+    }
+
+    return response.json();
+  }
+
 
   function checkEngine() {
-    engineCheck ||= fetch(`${API_BASE}/api`, { headers: { Accept: "application/json" } })
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error(`Converter returned ${response.status}.`);
-        }
+    const container = (window.MAZEDOCS_API_BASE || CONTAINER_URL).replace(/\/$/, "");
 
-        return response.json();
-      })
+    // Prefer the container (500 MB); fall back to this site's /api if it is down.
+    engineCheck ||= (container
+      ? fetchHealth(container)
+          .then((data) => {
+            API_BASE = container;
+            return data;
+          })
+          .catch((error) => {
+            console.warn("Container converter unreachable, using /api.", error);
+            API_BASE = "";
+            return fetchHealth("");
+          })
+      : fetchHealth("")
+    )
       .then((data) => {
         if (Number(data.max_upload_bytes) > 0) {
           MAX_CONVERTER_FILE_BYTES = Number(data.max_upload_bytes);
@@ -9250,6 +9269,8 @@
         setEngineStatus(false, false);
       })
       .finally(() => {
+        engineChecked = true;
+
         if (state.file) {
           populateTargets();
         }
