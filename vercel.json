@@ -1,5 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "crons": [{ "path": "/api/blob-upload", "schedule": "0 4 * * *" }]
+  "crons": [{ "path": "/api/blob-upload", "schedule": "0 4 * * *" }],
+  "redirects": [
+    { "source": "/(server\\.py|requirements\\.txt|\\.python-version)", "destination": "/", "permanent": false }
+  ]
 }

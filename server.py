@@ -108,11 +108,15 @@ def own_blob_url(url: str, folder: str) -> bool:
 app = FastAPI(
     title="MazeDocs V2 API",
     description="Student-focused document conversion API.",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    # Same-origin by default; a page on another host must be listed here.
+    allow_origins=[o.strip() for o in os.environ.get("MAZEDOCS_ALLOWED_ORIGINS", "").split(",") if o.strip()],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -1007,13 +1011,10 @@ def health_payload() -> dict[str, Any]:
 
     return {
         "ok": True,
-        "service": "MazeDocs V2",
-        "engine": "python-converter",
         "libreoffice_available": bool(executable),
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         # Larger files can be uploaded to Vercel Blob first, when a store is connected.
         "max_blob_bytes": blob_limit(),
-        "supported_inputs": sorted(ROUTES.keys()),
     }
 
 

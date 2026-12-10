@@ -25,5 +25,10 @@ files up to 200 MB.
 
 To run server.py elsewhere (any Docker host; the Dockerfile includes
 LibreOffice, default limit 200 MB, env MAZEDOCS_MAX_UPLOAD_MB), set
-window.MAZEDOCS_API_BASE to its https address before script.js loads.
+window.MAZEDOCS_API_BASE to its https address before script.js loads, and set
+MAZEDOCS_ALLOWED_ORIGINS on the server to the page's origin (comma-separated).
 GET /api reports the server's limit.
+
+Only the page files are public on Vercel: the docs, Dockerfile and design
+config are left out by .vercelignore, and vercel.json redirects requests for
+server.py, requirements.txt and .python-version (the build still needs them).
