@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import csv
 import html as html_lib
 import io
@@ -19,6 +20,7 @@ import fitz
 import markdown
 from bs4 import BeautifulSoup
 from docx import Document
+from docx.oxml.ns import qn
 from docx.shared import Inches
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -347,6 +349,50 @@ def pdf_to_txt(input_path: Path, output_path: Path) -> None:
     output_path.write_text("\n\n".join(parts), encoding="utf-8")
 
 
+# pPr children that must follow w:shd (OOXML schema order).
+AFTER_SHADING = (
+    "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:wordWrap", "w:overflowPunct",
+    "w:topLinePunct", "w:autoSpaceDE", "w:autoSpaceDN", "w:bidi", "w:adjustRightInd",
+    "w:snapToGrid", "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents",
+    "w:suppressOverlap", "w:jc", "w:textDirection", "w:textAlignment",
+    "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle", "w:rPr",
+    "w:sectPr", "w:pPrChange",
+)
+
+
+def make_docx_editable(docx_path: Path) -> None:
+    """
+    pdf2docx keeps layout by wrapping loose text in borderless tables (callout
+    boxes, stacked blocks). Unwrap single-column tables into plain paragraphs,
+    keeping each cell's background colour. Tables with
+    several columns stay tables: they hold real data, or fixed-height footers
+    that would spill onto a new page as paragraphs.
+    """
+    document = Document(str(docx_path))
+    for table in list(document.element.body.iter(qn("w:tbl"))):
+        rows = [row.findall(qn("w:tc")) for row in table.findall(qn("w:tr"))]
+        if not rows or max(map(len, rows)) > 1:
+            continue
+        content = []
+        for row in rows:
+            for cell in row:
+                shading = cell.find(f"{qn('w:tcPr')}/{qn('w:shd')}")
+                for child in cell:
+                    if child.tag == qn("w:tcPr"):
+                        continue
+                    if child.tag == qn("w:p") and shading is not None:
+                        properties = child.get_or_add_pPr()
+                        if properties.find(qn("w:shd")) is None:
+                            properties.insert_element_before(copy.deepcopy(shading), *AFTER_SHADING)
+                    content.append(child)
+        parent = table.getparent()
+        position = parent.index(table)
+        parent.remove(table)
+        for offset, element in enumerate(content):
+            parent.insert(position + offset, element)
+    document.save(str(docx_path))
+
+
 def pdf_to_docx(input_path: Path, output_path: Path) -> None:
     """
     Reconstruct a PDF as an editable Word document.
@@ -376,6 +422,7 @@ def pdf_to_docx(input_path: Path, output_path: Path) -> None:
         converter.convert(
             str(output_path)
         )
+        make_docx_editable(output_path)
 
     except RuntimeError:
         raise
