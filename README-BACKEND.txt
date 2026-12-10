@@ -1,24 +1,22 @@
-MazeDocs converter backend
-==========================
+MazeDocs converter
+==================
 
-Two places can run the converter (server.py):
+Most conversions run in the browser (script.js, "BROWSER CONVERSIONS"), so
+there is no upload and no size limit beyond the device's memory:
+  PDF -> text, PNG/JPG pages (.zip)
+  DOCX -> text, HTML        PPTX -> text
+  XLSX/XLS/CSV/JSON -> each other
+  TXT -> PDF                HTML -> text
+  JPG/PNG/WEBP -> each other and PDF
+PDF tools (merge, organize, compress, images, scan, OCR) also run in the browser.
 
-1. Container host (Railway, Render, Fly) - files up to 500 MB, all formats.
-   - Deploy this repo; the Dockerfile builds it with LibreOffice included.
-   - Optional env var MAZEDOCS_MAX_UPLOAD_MB changes the 500 MB limit.
-   - Give the service a public domain, then set CONTAINER_URL near the top of
-     the Universal Converter section in script.js to that address
-     (e.g. "https://mazedocs-converter.up.railway.app") and push.
+Everything else (PDF -> Word/PowerPoint, Word/PowerPoint/Excel -> PDF, etc.)
+goes to server.py, served by Vercel at /api (api/index.py). Vercel Functions
+reject request and response bodies over 4.5 MB, so those routes take files up
+to 4 MB, and LibreOffice is not available there, so .doc/.ppt -> anything and
+.xls -> PDF are disabled.
 
-2. Vercel (api/index.py) - fallback, files up to 4 MB.
-   Vercel Functions reject request and response bodies over 4.5 MB, and
-   LibreOffice is not available there, so old .doc/.ppt/.xls are hidden.
-
-The page asks CONTAINER_URL first and falls back to the site's own /api if the
-container does not answer. GET /api reports each server's limit.
-
-Uploads and results are streamed to disk and the temporary folder is deleted
-after each job, so large files do not sit in memory.
-
-PDF tools (merge, organize, compress, images, scan, OCR) run in the browser and
-never touch either server.
+To run server.py elsewhere (any Docker host; the Dockerfile includes
+LibreOffice, default limit 500 MB, env MAZEDOCS_MAX_UPLOAD_MB), set
+window.MAZEDOCS_API_BASE to its https address before script.js loads.
+GET /api reports the server's limit.

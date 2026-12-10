@@ -1662,6 +1662,16 @@
   }
 
 
+  // Shared with the Universal Converter module below.
+  window.MazeDocsLib = {
+        loadScript,
+    ensurePdfLibs,
+    cappedViewport,
+    renderPageToCanvas,
+    canvasToBlob
+  };
+
+
   // pdf-lib + pdf.js are ~850 KB, so they load when a PDF tool is first used.
   function ensurePdfLibs() {
     return Promise.all([
@@ -7773,16 +7783,8 @@
     4 * 1024 * 1024;
 
 
-  /*
-   * Converter server for large files (up to 500 MB).
-   * Paste the container host's address here once it is deployed, e.g.
-   * "https://mazedocs-converter.up.railway.app". Leave empty to use this
-   * site's own /api, which Vercel limits to 4 MB.
-   */
-  const CONTAINER_URL = "";
-
-  // Whichever server answered the health check; same-origin until then.
-  let API_BASE = "";
+  // Office conversions go to this site's /api (Vercel, 4 MB). MAZEDOCS_API_BASE can point elsewhere.
+  const API_BASE = String(window.MAZEDOCS_API_BASE || "").replace(/\/$/, "");
 
 
   /* ==========================================================
@@ -8651,13 +8653,13 @@
 
     if (!online) {
       strong.textContent =
-        "Converter unavailable";
+        "Server conversions unavailable";
 
 
       small.textContent =
         message
         ||
-        "The conversion server did not answer. Try again in a minute.";
+        "Images, spreadsheets, text and PDF-to-text still convert on your device. Word and PowerPoint conversions need the server; try again in a minute.";
 
 
       return;
@@ -8666,19 +8668,19 @@
 
     if (libreOffice) {
       strong.textContent =
-        "Full conversion engine online";
+        "Converter ready";
 
 
       small.textContent =
-        `Every format is available · files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}.`;
+        `Most formats convert on your device with no size limit. Word, PowerPoint and PDF-to-Word use our server (files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}).`;
     }
     else {
       strong.textContent =
-        "Portable conversion engine online";
+        "Converter ready";
 
 
       small.textContent =
-        `Modern formats ready · files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)} · old .doc, .ppt and .xls files are not supported here.`;
+        `Most formats convert on your device with no size limit. Word, PowerPoint and PDF-to-Word use our server (files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}).`;
     }
   }
 
@@ -8742,6 +8744,28 @@
   }
 
 
+    // Why a server route can't run right now, or "" if it can. Browser routes always can.
+  function serverRouteProblem(route) {
+    if (isBrowserRoute(state.source, route.target)) {
+      return "";
+    }
+
+    if (!state.apiOnline) {
+      return "converter offline";
+    }
+
+    if (route.requiresLibreOffice && !state.libreOffice) {
+      return "not available here";
+    }
+
+    if (state.file && state.file.size > MAX_CONVERTER_FILE_BYTES) {
+      return `files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}`;
+    }
+
+    return "";
+  }
+
+
   function populateTargets() {
     resetTargetPicker();
 
@@ -8785,20 +8809,16 @@
           route.target;
 
 
+                const problem =
+          serverRouteProblem(route);
+
         option.textContent =
-          route.requiresLibreOffice
-            ? `${route.label} · requires LibreOffice`
+          problem
+            ? `${route.label} · ${problem}`
             : route.label;
 
-
         option.disabled =
-          Boolean(
-            route.requiresLibreOffice
-            &&
-            state.apiOnline
-            &&
-            !state.libreOffice
-          );
+          Boolean(problem);
 
 
         targetSelect.appendChild(
@@ -8812,10 +8832,8 @@
       false;
 
 
-    routeNote.textContent =
-      state.libreOffice
-        ? "Pick the file type you want back."
-        : "Pick the file type you want back. Old .doc, .ppt and .xls files are not supported here.";
+        routeNote.textContent =
+      "Pick the file type you want back.";
   }
 
 
@@ -8831,12 +8849,19 @@
     }
 
 
+        const hasBrowserRoute =
+      (ROUTES[extensionOf(file)] || []).some((route) =>
+        isBrowserRoute(extensionOf(file), route.target)
+      );
+
     if (
       file.size >
       MAX_CONVERTER_FILE_BYTES
+      &&
+      !hasBrowserRoute
     ) {
       toast(
-        `The converter takes files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}. This file is ${formatFileSize(file.size)}.`
+        `This file type converts on our server, which takes files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}. This file is ${formatFileSize(file.size)}.`
       );
 
 
@@ -8965,35 +8990,18 @@
     }
 
 
-    const unavailable =
-      route.requiresLibreOffice
-      &&
-      !state.libreOffice;
-
+        const problem =
+      serverRouteProblem(route);
 
     runButton.disabled =
-      !state.apiOnline
-      ||
-      unavailable;
+      Boolean(problem);
 
-
-    if (unavailable) {
-      selectedDescription.textContent =
-        `${route.description} LibreOffice is required for this route.`;
-    }
-    else if (!state.apiOnline) {
-      selectedDescription.textContent =
-        `${route.description} The converter API is currently offline.`;
-    }
-    else if (
-      state.file
-      &&
-      state.file.size >=
-      50 * 1024 * 1024
-    ) {
-      selectedDescription.textContent =
-        `${route.description} Your file is sent to the MazeDocs converter, converted, then deleted.`;
-    }
+    selectedDescription.textContent =
+      isBrowserRoute(state.source, route.target)
+        ? `${route.description} Converted on your device; nothing is uploaded.`
+        : problem
+          ? `${route.description} Not available: ${problem}.`
+          : `${route.description} Sent to the MazeDocs converter, converted, then deleted.`;
 
 
     action.hidden =
@@ -9239,23 +9247,8 @@
   }
 
 
-  function checkEngine() {
-    const container = (window.MAZEDOCS_API_BASE || CONTAINER_URL).replace(/\/$/, "");
-
-    // Prefer the container (500 MB); fall back to this site's /api if it is down.
-    engineCheck ||= (container
-      ? fetchHealth(container)
-          .then((data) => {
-            API_BASE = container;
-            return data;
-          })
-          .catch((error) => {
-            console.warn("Container converter unreachable, using /api.", error);
-            API_BASE = "";
-            return fetchHealth("");
-          })
-      : fetchHealth("")
-    )
+    function checkEngine() {
+    engineCheck ||= fetchHealth(API_BASE)
       .then((data) => {
         if (Number(data.max_upload_bytes) > 0) {
           MAX_CONVERTER_FILE_BYTES = Number(data.max_upload_bytes);
@@ -9282,6 +9275,372 @@
 
 
   /* ==========================================================
+     11b. BROWSER CONVERSIONS
+     These run on the student's device: no upload, no size cap
+     beyond the device's memory. Everything else goes to /api.
+     ========================================================== */
+
+  const BROWSER_ROUTES = new Set([
+    "pdf>txt", "pdf>png", "pdf>jpg",
+    "docx>txt", "docx>html",
+    "pptx>txt",
+    "xlsx>csv", "xlsx>json",
+    "xls>csv", "xls>json", "xls>xlsx",
+    "csv>xlsx", "csv>json",
+    "json>csv", "json>xlsx",
+    "txt>pdf",
+    "html>txt", "htm>txt",
+    "jpg>png", "jpg>webp", "jpg>pdf",
+    "jpeg>png", "jpeg>webp", "jpeg>pdf",
+    "png>jpg", "png>webp", "png>pdf",
+    "webp>jpg", "webp>png", "webp>pdf"
+  ]);
+
+  const LIB = {
+    xlsx: "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js",
+    jszip: "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js",
+    mammoth: "https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"
+  };
+
+  const MIME = {
+    txt: "text/plain;charset=utf-8",
+    html: "text/html;charset=utf-8",
+    csv: "text/csv;charset=utf-8",
+    json: "application/json",
+    pdf: "application/pdf",
+    zip: "application/zip",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    png: "image/png",
+    jpg: "image/jpeg",
+    webp: "image/webp"
+  };
+
+
+  function isBrowserRoute(source, target) {
+    return BROWSER_ROUTES.has(`${source}>${target}`);
+  }
+
+
+  function stemOf(name) {
+    return (name.replace(/\.[^.]+$/, "").trim() || "mazedocs-file").replace(/[<>:"/\\|?*]/g, "-");
+  }
+
+
+  function textBlob(text, type) {
+    // BOM so Excel opens UTF-8 CSV correctly, matching the server.
+    return new Blob([type === "csv" ? "\ufeff" : "", text], { type: MIME[type] });
+  }
+
+
+  async function convertInBrowser(file, source, target) {
+    const lib = window.MazeDocsLib;
+    const stem = stemOf(file.name);
+    const out = (blob, ext, suffix = "mazedocs") => ({ blob, filename: `${stem}-${suffix}.${ext}` });
+
+    // PDF ---------------------------------------------------
+    if (source === "pdf") {
+      await lib.ensurePdfLibs();
+      const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+
+      try {
+        if (target === "txt") {
+          const parts = [];
+
+          for (let n = 1; n <= pdf.numPages; n += 1) {
+            setConversionMessage(`Reading page ${n} of ${pdf.numPages}…`);
+            const page = await pdf.getPage(n);
+            const content = await page.getTextContent();
+            const text = content.items.map((item) => item.str + (item.hasEOL ? "\n" : "")).join("").trim();
+
+            parts.push(`--- PAGE ${n} ---\n\n${text}`);
+            page.cleanup();
+          }
+
+          return out(textBlob(parts.join("\n\n"), "txt"), "txt");
+        }
+
+        await lib.loadScript(LIB.jszip);
+        const zip = new window.JSZip();
+        const type = target === "png" ? "image/png" : "image/jpeg";
+
+        for (let n = 1; n <= pdf.numPages; n += 1) {
+          setConversionMessage(`Rendering page ${n} of ${pdf.numPages}…`);
+          const page = await pdf.getPage(n);
+          const canvas = await lib.renderPageToCanvas(page, lib.cappedViewport(page, 2, 8_000_000));
+          const blob = await lib.canvasToBlob(canvas, type, 0.9);
+
+          canvas.width = 0;
+          page.cleanup();
+          zip.file(`page-${String(n).padStart(3, "0")}.${target}`, blob);
+        }
+
+        return out(await zip.generateAsync({ type: "blob", mimeType: MIME.zip }), "zip", "pages");
+      }
+      finally {
+        pdf.destroy();
+      }
+    }
+
+    // Word / PowerPoint --------------------------------------
+    if (source === "docx") {
+      await lib.loadScript(LIB.mammoth);
+      const arrayBuffer = await file.arrayBuffer();
+
+      if (target === "txt") {
+        const { value } = await window.mammoth.extractRawText({ arrayBuffer });
+        return out(textBlob(value, "txt"), "txt");
+      }
+
+      const { value } = await window.mammoth.convertToHtml({ arrayBuffer });
+      const page = `<!doctype html><html><head><meta charset="utf-8"><title>${stem}</title></head><body>${value}</body></html>`;
+      return out(textBlob(page, "html"), "html");
+    }
+
+    if (source === "pptx") {
+      await lib.loadScript(LIB.jszip);
+      const zip = await window.JSZip.loadAsync(file);
+      const slides = Object.keys(zip.files)
+        .filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path))
+        .sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
+      const lines = [];
+
+      for (const [index, path] of slides.entries()) {
+        const xml = new DOMParser().parseFromString(await zip.file(path).async("text"), "application/xml");
+
+        lines.push(`--- SLIDE ${index + 1} ---`);
+
+        for (const paragraph of xml.getElementsByTagName("a:p")) {
+          const text = [...paragraph.getElementsByTagName("a:t")].map((node) => node.textContent).join("").trim();
+          if (text) {
+            lines.push(text);
+          }
+        }
+
+        lines.push("");
+      }
+
+      return out(textBlob(lines.join("\n"), "txt"), "txt");
+    }
+
+    // Spreadsheets and data ----------------------------------
+    if (["xlsx", "xls", "csv", "json"].includes(source)) {
+      await lib.loadScript(LIB.xlsx);
+      const XLSX = window.XLSX;
+      let book;
+
+      if (source === "json") {
+        const records = normalizeRecords(JSON.parse(await file.text()));
+        const headers = [...new Set(records.flatMap((record) => Object.keys(record)))];
+        const rows = records.map((record) => Object.fromEntries(headers.map((key) => {
+          const value = record[key];
+          return [key, value !== null && typeof value === "object" ? JSON.stringify(value) : value];
+        })));
+
+        book = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rows, { header: headers }), "Data");
+      }
+      else if (source === "csv") {
+        // raw keeps "007" and dates as typed, like the server.
+        const sheet = XLSX.read(await file.text(), { type: "string", raw: true }).Sheets.Sheet1;
+        book = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(book, sheet, "Data");
+      }
+      else {
+        book = XLSX.read(await file.arrayBuffer(), { cellDates: true });
+      }
+
+      if (target === "xlsx") {
+        return out(new Blob([XLSX.write(book, { bookType: "xlsx", type: "array", compression: true })], { type: MIME.xlsx }), "xlsx");
+      }
+
+      if (target === "json") {
+        const data = source === "csv"
+          ? XLSX.utils.sheet_to_json(book.Sheets.Data, { defval: "", raw: false })
+          : Object.fromEntries(book.SheetNames.map((name) => [
+              name,
+              XLSX.utils.sheet_to_json(book.Sheets[name], { defval: null })
+            ]));
+
+        return out(textBlob(JSON.stringify(data, null, 2), "json"), "json");
+      }
+
+      // csv: one sheet -> one file; several -> a zip, like the server.
+      if (book.SheetNames.length === 1) {
+        return out(textBlob(XLSX.utils.sheet_to_csv(book.Sheets[book.SheetNames[0]]), "csv"), "csv");
+      }
+
+      await lib.loadScript(LIB.jszip);
+      const zip = new window.JSZip();
+
+      book.SheetNames.forEach((name) => {
+        zip.file(`${stemOf(name).slice(0, 50) || "sheet"}.csv`, "\ufeff" + XLSX.utils.sheet_to_csv(book.Sheets[name]));
+      });
+
+      return out(await zip.generateAsync({ type: "blob", mimeType: MIME.zip }), "zip");
+    }
+
+    // Text ---------------------------------------------------
+    if (source === "txt") {
+      return out(await textToPdf(await file.text()), "pdf");
+    }
+
+    if (source === "html" || source === "htm") {
+      const doc = new DOMParser().parseFromString(await file.text(), "text/html");
+
+      doc.querySelectorAll("script, style, noscript, template").forEach((node) => node.remove());
+      doc.querySelectorAll("p, div, li, tr, br, h1, h2, h3, h4, h5, h6, section, article, header, footer")
+        .forEach((node) => node.after("\n"));
+
+      const text = (doc.body?.textContent || "")
+        .split("\n")
+        .map((line) => line.replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .join("\n");
+
+      return out(textBlob(text, "txt"), "txt");
+    }
+
+    // Images -------------------------------------------------
+    return out(await convertImage(file, target), target);
+  }
+
+
+  function normalizeRecords(data) {
+    if (Array.isArray(data)) {
+      return data.every((item) => item && typeof item === "object" && !Array.isArray(item))
+        ? data
+        : data.map((value) => ({ value }));
+    }
+
+    if (data && typeof data === "object") {
+      const list = Object.values(data).find((value) =>
+        Array.isArray(value) && value.every((item) => item && typeof item === "object" && !Array.isArray(item))
+      );
+      return list || [data];
+    }
+
+    return [{ value: data }];
+  }
+
+
+  async function textToPdf(text) {
+    const lib = window.MazeDocsLib;
+    await lib.ensurePdfLibs();
+
+    const { PDFDocument, StandardFonts } = window.PDFLib;
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    // Helvetica only covers Latin text; anything else becomes "?" instead of failing.
+    const supported = new Set(font.getCharacterSet());
+    const clean = (line) => [...line.replace(/\t/g, "    ")]
+      .map((char) => (supported.has(char.codePointAt(0)) ? char : "?"))
+      .join("");
+
+    const size = 10;
+    const leading = 14;
+    const margin = 51; // 18 mm
+    const [width, height] = [595.28, 841.89]; // A4
+    const maxWidth = width - margin * 2;
+    let page = doc.addPage([width, height]);
+    let y = height - margin;
+
+    const draw = (line) => {
+      if (y < margin + leading) {
+        page = doc.addPage([width, height]);
+        y = height - margin;
+      }
+      page.drawText(line, { x: margin, y: y - size, size, font });
+      y -= leading;
+    };
+
+    for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
+      const words = clean(rawLine).split(" ");
+      let line = "";
+
+      if (!rawLine.trim()) {
+        draw("");
+        continue;
+      }
+
+      for (const word of words) {
+        const next = line ? `${line} ${word}` : word;
+
+        if (font.widthOfTextAtSize(next, size) <= maxWidth) {
+          line = next;
+          continue;
+        }
+
+        if (line) {
+          draw(line);
+        }
+
+        // A single word wider than the page is split by characters.
+        line = "";
+        for (const char of word) {
+          if (font.widthOfTextAtSize(line + char, size) > maxWidth) {
+            draw(line);
+            line = "";
+          }
+          line += char;
+        }
+      }
+
+      draw(line);
+    }
+
+    return new Blob([await doc.save()], { type: MIME.pdf });
+  }
+
+
+  async function convertImage(file, target) {
+    const lib = window.MazeDocsLib;
+    const bitmap = await createImageBitmap(file).catch(() => {
+      throw new Error("This image could not be opened. It may be damaged or an unsupported variant.");
+    });
+
+    // Stay under mobile canvas limits (~16.7M px).
+    const scale = Math.min(1, Math.sqrt(16_000_000 / (bitmap.width * bitmap.height)));
+    const canvas = document.createElement("canvas");
+
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+
+    const context = canvas.getContext("2d");
+
+    // JPG and PDF have no transparency: flatten onto white.
+    if (target !== "png" && target !== "webp") {
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+
+    if (target === "pdf") {
+      await lib.ensurePdfLibs();
+      const jpeg = await lib.canvasToBlob(canvas, "image/jpeg", 0.92);
+      const doc = await window.PDFLib.PDFDocument.create();
+      const image = await doc.embedJpg(await jpeg.arrayBuffer());
+      // 150 dpi page size, matching the server.
+      const page = doc.addPage([canvas.width * 72 / 150, canvas.height * 72 / 150]);
+
+      page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
+      return new Blob([await doc.save()], { type: MIME.pdf });
+    }
+
+    const type = MIME[target];
+    const blob = await lib.canvasToBlob(canvas, type, target === "png" ? undefined : 0.92);
+
+    // Older Safari silently returns PNG when asked for WEBP.
+    if (blob.type !== type) {
+      throw new Error(`This browser can't create .${target} files. Try Chrome, Edge or Firefox.`);
+    }
+
+    return blob;
+  }
+
+
+  /* ==========================================================
      12. MAIN CONVERT ACTION
      ========================================================== */
 
@@ -9300,45 +9659,19 @@
     }
 
 
-    if (
-      !state.apiOnline
-    ) {
-      toast(
-        "Converter API is offline."
-      );
-
-
-      return;
-    }
-
-
-    if (
-      state.file.size >
-      MAX_CONVERTER_FILE_BYTES
-    ) {
-      toast(
-        `The converter takes files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}.`
-      );
-
-
-      return;
-    }
-
-
-    const route =
+        const route =
       selectedRouteDefinition();
 
+    const inBrowser =
+      isBrowserRoute(state.source, state.target);
 
-    if (
-      route?.requiresLibreOffice
-      &&
-      !state.libreOffice
-    ) {
+    const problem =
+      route ? serverRouteProblem(route) : "unknown format";
+
+    if (problem) {
       toast(
-        "This conversion requires LibreOffice."
+        `This conversion isn't available: ${problem}.`
       );
-
-
       return;
     }
 
@@ -9361,7 +9694,14 @@
 
 
     try {
-      await convertThroughApi();
+            if (inBrowser) {
+        setRunButton("Converting…");
+        const result = await convertInBrowser(state.file, state.source, state.target);
+        downloadBlob(result.blob, result.filename);
+      }
+      else {
+        await convertThroughApi();
+      }
 
 
       toast(
