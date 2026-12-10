@@ -11,18 +11,20 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
+from urllib.request import urlopen
 
 import fitz
 import markdown
 from bs4 import BeautifulSoup
 from docx import Document
 from docx.shared import Inches
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile as FormFile
 from starlette.concurrency import run_in_threadpool
 from openpyxl import Workbook, load_workbook
 from PIL import Image
@@ -43,13 +45,37 @@ register_heif_opener()
 ROOT = Path(__file__).resolve().parent
 ON_VERCEL = bool(os.environ.get("VERCEL"))
 # Vercel Functions reject request and response bodies over 4.5 MB; leave room for multipart overhead.
-# Container hosts default to 500 MB; override with MAZEDOCS_MAX_UPLOAD_MB.
-MAX_UPLOAD_BYTES = (
-    4 * 1024 * 1024
-    if ON_VERCEL
-    else int(os.environ.get("MAZEDOCS_MAX_UPLOAD_MB", "500")) * 1024 * 1024
-)
+# Bigger files go through Vercel Blob (see /api JSON requests and api/blob-upload.mjs).
+# Container hosts default to 200 MB; override with MAZEDOCS_MAX_UPLOAD_MB.
+MAX_FILE_BYTES = int(os.environ.get("MAZEDOCS_MAX_UPLOAD_MB", "200")) * 1024 * 1024
+MAX_UPLOAD_BYTES = 4 * 1024 * 1024 if ON_VERCEL else MAX_FILE_BYTES
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024 + 400 * 1024 if ON_VERCEL else None
+
+
+def blob_host() -> str | None:
+    """Public hostname of this project's Blob store, from its read-write token."""
+    try:
+        from vercel.blob._internal.credentials import store_from_read_write_token
+
+        store_id = store_from_read_write_token(os.environ["BLOB_READ_WRITE_TOKEN"])
+    except Exception:
+        return None
+
+    return f"{store_id.lower()}.public.blob.vercel-storage.com"
+
+
+def own_blob_url(url: str, folder: str) -> bool:
+    """Only touch files in this project's store and folder (no fetching arbitrary URLs)."""
+    host = blob_host()
+    parsed = urlparse(url)
+
+    return bool(
+        host
+        and parsed.scheme == "https"
+        and parsed.hostname == host
+        and parsed.path.startswith(f"/{folder}/")
+        and ".." not in parsed.path
+    )
 
 app = FastAPI(
     title="MazeDocs V2 API",
@@ -63,7 +89,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     # Lets the page read the download name when the converter runs on another origin.
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "X-MazeDocs-Result"],
 )
 
 
@@ -957,90 +983,123 @@ def health_payload() -> dict[str, Any]:
         "engine": "python-converter",
         "libreoffice_available": bool(executable),
         "max_upload_bytes": MAX_UPLOAD_BYTES,
+        # Larger files can be uploaded to Vercel Blob first, when a store is connected.
+        "max_blob_bytes": MAX_FILE_BYTES if ON_VERCEL and blob_host() else 0,
         "supported_inputs": sorted(ROUTES.keys()),
     }
 
 
-async def convert_upload(
-    file: UploadFile,
-    target: str,
-) -> Response:
-    filename = file.filename or "upload"
+def resolve_route(filename: str, target: str) -> tuple[str, str]:
     source = source_extension(filename)
     target = target.lower().strip().lstrip(".")
 
     if source not in ROUTES:
-        raise HTTPException(
-            400,
-            f".{source or '?'} is not supported.",
-        )
+        raise HTTPException(400, f".{source or '?'} is not supported.")
 
-    valid_targets = {
-        route["target"]
-        for route in ROUTES[source]
-    }
+    route = next((route for route in ROUTES[source] if route["target"] == target), None)
 
-    if target not in valid_targets:
-        raise HTTPException(
-            400,
-            f"Cannot convert .{source} to .{target}.",
-        )
+    if route is None:
+        raise HTTPException(400, f"Cannot convert .{source} to .{target}.")
 
-    route = next(
-        route
-        for route in ROUTES[source]
-        if route["target"] == target
-    )
+    if route.get("requires_libreoffice") and not find_libreoffice():
+        raise HTTPException(422, "This conversion route requires LibreOffice.")
 
-    if (
-        route.get("requires_libreoffice")
-        and
-        not find_libreoffice()
-    ):
-        raise HTTPException(
-            422,
-            "This conversion route requires LibreOffice.",
-        )
+    return source, target
 
+
+async def run_conversion(filename: str, target: str, fill_input, result_to_blob: bool = False) -> Response:
+    """fill_input(path) writes the source file and returns its size."""
+    source, target = resolve_route(filename, target)
     workdir = Path(tempfile.mkdtemp(prefix="mazedocs-"))
     cleanup = BackgroundTask(shutil.rmtree, workdir, ignore_errors=True)
 
     try:
         input_path = workdir / f"source.{source}"
-        size = await run_in_threadpool(copy_upload, file, input_path)
+        size = await run_in_threadpool(fill_input, input_path)
 
         if size == 0:
             raise HTTPException(400, "The uploaded file is empty.")
 
         try:
             # Conversions are CPU-bound; a thread keeps the server answering other requests.
-            output_path = await run_in_threadpool(
-                convert_file,
-                input_path,
-                source,
-                target,
-                workdir,
-            )
+            output_path = await run_in_threadpool(convert_file, input_path, source, target, workdir)
         except RuntimeError as error:
             raise HTTPException(422, str(error)) from error
         except Exception as error:
             raise HTTPException(500, f"Conversion failed: {error}") from error
-
-        if MAX_RESPONSE_BYTES and output_path.stat().st_size > MAX_RESPONSE_BYTES:
-            raise HTTPException(
-                422,
-                "The converted file is too large to send back. Try fewer pages or a smaller file.",
-            )
 
         final_name = output_path.name
 
         if output_path.stem.startswith("source"):
             final_name = output_path.name.replace("source", safe_stem(filename), 1)
 
+        if MAX_RESPONSE_BYTES and output_path.stat().st_size > MAX_RESPONSE_BYTES:
+            if not result_to_blob:
+                raise HTTPException(
+                    422,
+                    "The converted file is too large to send back. Try fewer pages or a smaller file.",
+                )
+
+            url = await run_in_threadpool(put_result, output_path, final_name)
+            shutil.rmtree(workdir, ignore_errors=True)
+            return Response(
+                json.dumps({"url": url, "filename": final_name}),
+                media_type="application/json",
+                headers={"X-MazeDocs-Result": "blob"},
+            )
+
         return response_for(output_path, final_name, cleanup)
     except BaseException:
         shutil.rmtree(workdir, ignore_errors=True)
         raise
+
+
+async def convert_upload(file: UploadFile, target: str) -> Response:
+    return await run_conversion(
+        file.filename or "upload",
+        target,
+        lambda path: copy_upload(file, path),
+    )
+
+
+def download_blob(url: str, destination: Path) -> int:
+    """Stream the uploaded blob to disk, then delete it from the store."""
+    from vercel.blob.sync import delete_blob
+
+    size = 0
+
+    try:
+        with urlopen(url, timeout=120) as source, destination.open("wb") as output:
+            while chunk := source.read(1024 * 1024):
+                size += len(chunk)
+
+                if size > MAX_FILE_BYTES:
+                    raise HTTPException(
+                        413,
+                        f"This file is larger than the {MAX_FILE_BYTES // (1024 * 1024)} MB converter limit.",
+                    )
+
+                output.write(chunk)
+    finally:
+        delete_blob(url)
+
+    return size
+
+
+def put_result(path: Path, name: str) -> str:
+    from vercel.blob.sync import put_blob
+
+    with path.open("rb") as body:
+        result = put_blob(
+            f"results/{name}",
+            body,
+            access="public",
+            content_length=path.stat().st_size,
+            content_type=mime_for(path),
+            add_random_suffix=True,
+        )
+
+    return result.url
 
 
 def copy_upload(file: UploadFile, destination: Path) -> int:
@@ -1071,19 +1130,47 @@ def health() -> dict[str, Any]:
 
 
 @app.post("/api")
-async def convert_from_root_api(
-    file: UploadFile = File(...),
-    target: str = Form(...),
-) -> Response:
+async def convert_from_root_api(request: Request) -> Response:
     """
-    Stable conversion endpoint.
+    One endpoint, three requests (Vercel maps api/index.py to exactly /api):
+    - form data {file, target}: small files, converted and sent straight back
+    - JSON {url, name, target}: a file already uploaded to Blob (api/blob-upload.mjs)
+    - JSON {done: url}: the browser has downloaded a Blob result; delete it
+    """
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        form = await request.form()
+        file = form.get("file")
 
-    The frontend uses POST /api because this exact function URL
-    is reliably available in both local FastAPI and Vercel.
-    """
-    return await convert_upload(
-        file,
-        target,
+        if not isinstance(file, FormFile) or not form.get("target"):
+            raise HTTPException(400, "Send a file and a target format.")
+
+        return await convert_upload(file, str(form["target"]))
+
+    data = await request.json()
+
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Expected a JSON object.")
+
+    if "done" in data:
+        url = str(data["done"])
+
+        if own_blob_url(url, "results"):
+            from vercel.blob.sync import delete_blob
+
+            await run_in_threadpool(delete_blob, url)
+
+        return Response(status_code=204)
+
+    url = str(data.get("url", ""))
+
+    if not own_blob_url(url, "uploads"):
+        raise HTTPException(400, "Unknown upload.")
+
+    return await run_conversion(
+        str(data.get("name") or "upload"),
+        str(data.get("target", "")),
+        lambda path: download_blob(url, path),
+        result_to_blob=True,
     )
 
 

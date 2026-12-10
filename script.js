@@ -7778,9 +7778,15 @@
      02. LIMITS / ENDPOINTS
      ========================================================== */
 
-  // Updated from GET /api. Vercel Functions cap request bodies at 4.5 MB.
-  let MAX_CONVERTER_FILE_BYTES =
-    4 * 1024 * 1024;
+  // Largest file the converter takes at all, on the device or the server.
+  const MAX_WEBSITE_FILE_BYTES = 200 * 1024 * 1024;
+
+  // Updated from GET /api. Vercel Functions cap request bodies at 4.5 MB, so
+  // files above MAX_DIRECT_BYTES go to Vercel Blob first (when the server has it).
+  let MAX_DIRECT_BYTES = 4 * 1024 * 1024;
+  let MAX_CONVERTER_FILE_BYTES = MAX_DIRECT_BYTES;
+
+  const BLOB_CLIENT = "https://cdn.jsdelivr.net/npm/@vercel/blob@2.9.0/client/+esm";
 
 
   // Office conversions go to this site's /api (Vercel, 4 MB). MAZEDOCS_API_BASE can point elsewhere.
@@ -8672,7 +8678,7 @@
 
 
       small.textContent =
-        `Most formats convert on your device with no size limit. Word, PowerPoint and PDF-to-Word use our server (files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}).`;
+        `Files up to ${formatFileSize(MAX_WEBSITE_FILE_BYTES)}. Most formats convert on your device; Word, PowerPoint and PDF-to-Word use our server${MAX_CONVERTER_FILE_BYTES < MAX_WEBSITE_FILE_BYTES ? ` (files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)})` : ""}.`;
     }
     else {
       strong.textContent =
@@ -8680,7 +8686,7 @@
 
 
       small.textContent =
-        `Most formats convert on your device with no size limit. Word, PowerPoint and PDF-to-Word use our server (files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}).`;
+        `Files up to ${formatFileSize(MAX_WEBSITE_FILE_BYTES)}. Most formats convert on your device; Word, PowerPoint and PDF-to-Word use our server${MAX_CONVERTER_FILE_BYTES < MAX_WEBSITE_FILE_BYTES ? ` (files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)})` : ""}.`;
     }
   }
 
@@ -8849,7 +8855,15 @@
     }
 
 
-        const hasBrowserRoute =
+            if (file.size > MAX_WEBSITE_FILE_BYTES) {
+      toast(
+        `The converter takes files up to ${formatFileSize(MAX_WEBSITE_FILE_BYTES)}. This file is ${formatFileSize(file.size)}.`
+      );
+      converterInput.value = "";
+      return;
+    }
+
+    const hasBrowserRoute =
       (ROUTES[extensionOf(file)] || []).some((route) =>
         isBrowserRoute(extensionOf(file), route.target)
       );
@@ -9164,7 +9178,75 @@
   }
 
 
+  // Files over Vercel's 4.5 MB body limit: browser -> Blob -> /api -> (Blob ->) browser.
+  async function convertThroughBlob() {
+    const { upload } = await import(BLOB_CLIENT);
+    const name = `${stemOf(state.file.name)}.${state.source}`;
+
+    setRunButton("Uploading 0%…");
+
+    const uploaded = await upload(`uploads/${name}`, state.file, {
+      access: "public",
+      handleUploadUrl: `${API_BASE}/api/blob-upload`,
+      multipart: state.file.size > 50 * 1024 * 1024,
+      onUploadProgress: ({ percentage }) => {
+        const percent = Math.round(percentage);
+        setRunButton(`Uploading ${percent}%…`);
+        setConversionMessage(`Uploading · ${percent}%`);
+      }
+    });
+
+    setRunButton("Converting…");
+    setConversionMessage("Upload complete. Converting your file…");
+
+    const response = await fetch(`${API_BASE}/api`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: uploaded.url, name: state.file.name, target: state.target })
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        response.status === 504
+          ? "The conversion took too long. Try a smaller file."
+          : await errorMessageFromBlob(await response.blob(), response.status)
+      );
+    }
+
+    // Small results come straight back; big ones are left in Blob for us to fetch.
+    if (response.headers.get("X-MazeDocs-Result") === "blob") {
+      const { url, filename } = await response.json();
+
+      setConversionMessage("Downloading the converted file…");
+      const result = await fetch(url);
+
+      if (!result.ok) {
+        throw new Error("The converted file could not be downloaded. Try again.");
+      }
+
+      downloadBlob(await result.blob(), sanitizeDownloadName(filename, filename));
+      fetch(`${API_BASE}/api`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ done: url }),
+        keepalive: true
+      }).catch(() => {});
+      return;
+    }
+
+    const fallback = `${stemOf(state.file.name)}.${selectedRouteDefinition()?.extension || state.target}`;
+    downloadBlob(
+      await response.blob(),
+      filenameFromXHR({ getResponseHeader: (header) => response.headers.get(header) }, fallback)
+    );
+  }
+
+
   function convertThroughApi() {
+    if (state.file.size > MAX_DIRECT_BYTES) {
+      return convertThroughBlob();
+    }
+
     return new Promise((resolve, reject) => {
       const form = new FormData();
 
@@ -9251,8 +9333,13 @@
     engineCheck ||= fetchHealth(API_BASE)
       .then((data) => {
         if (Number(data.max_upload_bytes) > 0) {
-          MAX_CONVERTER_FILE_BYTES = Number(data.max_upload_bytes);
+          MAX_DIRECT_BYTES = Number(data.max_upload_bytes);
         }
+
+        MAX_CONVERTER_FILE_BYTES = Math.min(
+          MAX_WEBSITE_FILE_BYTES,
+          Math.max(MAX_DIRECT_BYTES, Number(data.max_blob_bytes) || 0)
+        );
 
         setEngineStatus(true, Boolean(data.libreoffice_available));
       })

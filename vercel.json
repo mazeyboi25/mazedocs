@@ -1,4 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null
+  "framework": null,
+  "crons": [{ "path": "/api/blob-upload", "schedule": "0 4 * * *" }]
 }
