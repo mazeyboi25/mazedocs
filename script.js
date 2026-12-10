@@ -36,19 +36,6 @@
     ).matches;
 
 
-  /*
-   * MazeDocs user-facing file ceiling.
-   *
-   * IMPORTANT:
-   * This does NOT increase Vercel Function's request-body limit.
-   * Universal Converter files are sent directly from the browser
-   * to the Railway converter backend, so they do not pass through
-   * a Vercel Function request body.
-   */
-  const MAX_APP_FILE_BYTES =
-    200 * 1024 * 1024;
-
-
   const makeId = () => {
     return (
       crypto.randomUUID?.()
@@ -569,7 +556,7 @@
      05. FEEDBACK
      ========================================================== */
 
-  function showToast(message) {
+  function showToast(message, duration = 3500) {
     elements.toast.textContent =
       message;
 
@@ -591,7 +578,7 @@
           "is-visible"
         );
 
-      }, 2500);
+      }, duration);
   }
 
 
@@ -710,6 +697,10 @@
     state.activeTool =
       toolName;
 
+    if (toolName !== "convert") {
+      ensurePdfLibs().catch(() => {});
+    }
+
 
     elements.toolCards.forEach(
       (card) => {
@@ -718,6 +709,11 @@
           "is-active",
           card.dataset.tool ===
             toolName
+        );
+
+        card.setAttribute(
+          "aria-pressed",
+          String(card.dataset.tool === toolName)
         );
 
       }
@@ -760,6 +756,15 @@
       block:
         "start"
     });
+
+    // Move keyboard and screen-reader users to the tool they just opened.
+    const heading =
+      document.querySelector(`[data-tool-panel="${toolName}"] h3`);
+
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
   }
 
 
@@ -836,7 +841,7 @@
           <button
             class="file-remove"
             type="button"
-            aria-label="Remove file"
+            aria-label="Remove file ${index + 1}"
           >
             ×
           </button>
@@ -919,6 +924,8 @@
 
 
     try {
+      await ensurePdfLibs();
+
       const output =
         await PDFLib.PDFDocument.create();
 
@@ -974,7 +981,8 @@
 
 
       showToast(
-        "Could not merge these PDFs."
+        pdfErrorMessage(error, "Could not merge these PDFs."),
+        6000
       );
     }
     finally {
@@ -1007,6 +1015,8 @@
 
 
     try {
+      await ensurePdfLibs();
+
       const bytes =
         await file.arrayBuffer();
 
@@ -1047,47 +1057,13 @@
           );
 
 
-        const viewport =
-          page.getViewport({
-            scale:
-              0.42
-          });
-
-
         const canvas =
-          document.createElement(
-            "canvas"
+          await renderPageToCanvas(
+            page,
+            cappedViewport(page, 0.42, 600_000)
           );
 
-
-        canvas.width =
-          Math.ceil(
-            viewport.width
-          );
-
-
-        canvas.height =
-          Math.ceil(
-            viewport.height
-          );
-
-
-        const context =
-          canvas.getContext(
-            "2d",
-            {
-              alpha:
-                false
-            }
-          );
-
-
-        await page.render({
-          canvasContext:
-            context,
-
-          viewport
-        }).promise;
+        page.cleanup();
 
 
         state.organizePages.push({
@@ -1117,7 +1093,8 @@
 
 
       showToast(
-        "Could not open this PDF."
+        pdfErrorMessage(error, "Could not open this PDF."),
+        6000
       );
     }
     finally {
@@ -1159,8 +1136,12 @@
 
         const preview =
           document.createElement(
-            "div"
+            "button"
           );
+
+        preview.type = "button";
+        preview.setAttribute("aria-pressed", String(pageState.selected));
+        preview.setAttribute("aria-label", `Select page ${index + 1}`);
 
 
         preview.className =
@@ -1233,7 +1214,7 @@
             <button
               class="page-action rotate-page"
               type="button"
-              aria-label="Rotate page"
+              aria-label="Rotate page ${index + 1}"
             >
               ↻
             </button>
@@ -1241,7 +1222,7 @@
             <button
               class="page-action delete-page"
               type="button"
-              aria-label="Delete page"
+              aria-label="Delete page ${index + 1}"
             >
               ×
             </button>
@@ -1363,6 +1344,8 @@
 
 
     try {
+      await ensurePdfLibs();
+
       const source =
         await PDFLib.PDFDocument.load(
           state.organizeBytes.slice(0)
@@ -1429,7 +1412,8 @@
 
 
       showToast(
-        "Could not export this PDF."
+        pdfErrorMessage(error, "Could not export this PDF."),
+        6000
       );
     }
     finally {
@@ -1473,201 +1457,217 @@
 
 
   async function compressPdf() {
-    if (
-      !state.compressFile
-    ) {
+    if (!state.compressFile) {
       return;
     }
 
+    const file = state.compressFile;
 
     showProcessing(
       "Compressing PDF.",
       "Rebuilding pages as smaller images."
     );
 
+    let pdf = null;
 
     try {
-      const originalBytes =
-        await state.compressFile.arrayBuffer();
+      await ensurePdfLibs();
 
+      const originalBytes = new Uint8Array(await file.arrayBuffer());
 
-      const pdf =
-        await window.pdfjsLib.getDocument({
-          data:
-            new Uint8Array(
-              originalBytes
-            )
-        }).promise;
+      pdf = await window.pdfjsLib.getDocument({
+        data: originalBytes.slice()
+      }).promise;
 
+      // Slider 40–90 sets both JPEG quality and resolution (~65–130 dpi).
+      const sliderValue = Number(elements.compressQuality.value);
+      const quality = sliderValue / 100;
+      const targetScale = 0.9 + ((sliderValue - 40) / 50) * 0.9;
 
-      const output =
-        await PDFLib.PDFDocument.create();
+      const output = await PDFLib.PDFDocument.create();
 
-
-      const quality =
-        Number(
-          elements.compressQuality.value
-        )
-        /
-        100;
-
-
-      for (
-        let pageNumber = 1;
-        pageNumber <= pdf.numPages;
-        pageNumber += 1
-      ) {
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
         elements.processingDetail.textContent =
           `Compressing page ${pageNumber} of ${pdf.numPages}.`;
 
+        const page = await pdf.getPage(pageNumber);
+        const pointViewport = page.getViewport({ scale: 1 });
+        const viewport = cappedViewport(page, targetScale, 4_000_000);
+        const canvas = await renderPageToCanvas(page, viewport);
+        const jpegBlob = await canvasToBlob(canvas, "image/jpeg", quality);
 
-        const page =
-          await pdf.getPage(
-            pageNumber
-          );
+        canvas.width = 0;
+        canvas.height = 0;
+        page.cleanup();
 
+        const embedded = await output.embedJpg(await jpegBlob.arrayBuffer());
+        const newPage = output.addPage([pointViewport.width, pointViewport.height]);
 
-        const renderScale =
-          1.25;
-
-
-        const viewport =
-          page.getViewport({
-            scale:
-              renderScale
-          });
-
-
-        const canvas =
-          document.createElement(
-            "canvas"
-          );
-
-
-        canvas.width =
-          Math.ceil(
-            viewport.width
-          );
-
-
-        canvas.height =
-          Math.ceil(
-            viewport.height
-          );
-
-
-        const context =
-          canvas.getContext(
-            "2d",
-            {
-              alpha:
-                false
-            }
-          );
-
-
-        context.fillStyle =
-          "#ffffff";
-
-
-        context.fillRect(
-          0,
-          0,
-          canvas.width,
-          canvas.height
-        );
-
-
-        await page.render({
-          canvasContext:
-            context,
-
-          viewport
-        }).promise;
-
-
-        const dataUrl =
-          canvas.toDataURL(
-            "image/jpeg",
-            quality
-          );
-
-
-        const jpegBytes =
-          await fetch(
-            dataUrl
-          ).then(
-            (response) =>
-              response.arrayBuffer()
-          );
-
-
-        const embedded =
-          await output.embedJpg(
-            jpegBytes
-          );
-
-
-        const newPage =
-          output.addPage([
-            viewport.width /
-              renderScale,
-
-            viewport.height /
-              renderScale
-          ]);
-
-
-        newPage.drawImage(
-          embedded,
-          {
-            x:
-              0,
-
-            y:
-              0,
-
-            width:
-              newPage.getWidth(),
-
-            height:
-              newPage.getHeight()
-          }
-        );
+        newPage.drawImage(embedded, {
+          x: 0,
+          y: 0,
+          width: pointViewport.width,
+          height: pointViewport.height
+        });
       }
 
+      let bytes = await output.save({ useObjectStreams: true });
 
-      const bytes =
-        await output.save({
-          useObjectStreams:
-            true
-        });
+      // Text-only PDFs get bigger as images; try a plain re-save instead.
+      if (bytes.byteLength >= originalBytes.byteLength) {
+        try {
+          const resaved = await PDFLib.PDFDocument.load(originalBytes);
+          const resavedBytes = await resaved.save({ useObjectStreams: true });
 
+          if (resavedBytes.byteLength < bytes.byteLength) {
+            bytes = resavedBytes;
+          }
+        }
+        catch (resaveError) {
+          console.warn(resaveError);
+        }
+      }
+
+      if (bytes.byteLength >= originalBytes.byteLength * 0.97) {
+        showToast(
+          `This PDF is already small (${formatBytes(originalBytes.byteLength)}). Compressing would not make it smaller, so nothing was downloaded.`,
+          6000
+        );
+        return;
+      }
 
       downloadBytes(
         bytes,
-        `${cleanBaseName(state.compressFile.name)}-compressed.pdf`,
+        `${cleanBaseName(file.name)}-compressed.pdf`,
         "application/pdf"
       );
 
+      const saved = Math.round((1 - bytes.byteLength / originalBytes.byteLength) * 100);
 
       showToast(
-        `Compressed copy: ${formatBytes(bytes.byteLength)}`
+        `Saved ${saved}%: ${formatBytes(originalBytes.byteLength)} → ${formatBytes(bytes.byteLength)}.`,
+        5000
       );
     }
     catch (error) {
-      console.error(
-        error
-      );
-
-
-      showToast(
-        "Could not compress this PDF."
-      );
+      console.error(error);
+      showToast(pdfErrorMessage(error, "Could not compress this PDF."), 6000);
     }
     finally {
+      pdf?.destroy();
       hideProcessing();
     }
+  }
+
+
+  /* ==========================================================
+     PDF RENDER HELPERS (shared by compress, organize, OCR)
+     ========================================================== */
+
+  // Keeps canvases under mobile browser limits (iOS fails past ~16.7M px).
+  function cappedViewport(page, desiredScale, maxPixels = 4_000_000) {
+    const base = page.getViewport({ scale: 1 });
+    const pixelCap = Math.sqrt(maxPixels / (base.width * base.height));
+    const sideCap = 4096 / Math.max(base.width, base.height);
+
+    return page.getViewport({
+      scale: Math.max(0.05, Math.min(desiredScale, pixelCap, sideCap))
+    });
+  }
+
+
+  async function renderPageToCanvas(page, viewport) {
+    const canvas = document.createElement("canvas");
+
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+
+    const context = canvas.getContext("2d", { alpha: false });
+
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    // "print" skips requestAnimationFrame, so rendering keeps going in a background tab.
+    await page.render({ canvasContext: context, viewport, intent: "print" }).promise;
+
+    return canvas;
+  }
+
+
+  function canvasToBlob(canvas, type, quality) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (blob && blob.size > 0) {
+            resolve(blob);
+          }
+          else {
+            reject(new Error("This page is too large for your browser to render."));
+          }
+        },
+        type,
+        quality
+      );
+    });
+  }
+
+
+  function pdfErrorMessage(error, fallback) {
+    switch (error?.name) {
+      case "PasswordException":
+      case "EncryptedPDFError":
+        return "This PDF is password-protected. Remove the password, then try again.";
+      case "InvalidPDFException":
+        return "This file is not a valid PDF, or it is damaged.";
+      case "LoadError":
+        return error.message;
+      case "MissingPDFException":
+        return "The PDF could not be read. Choose it again.";
+      default:
+        if (/is encrypted/i.test(error?.message || "")) {
+          return "This PDF is password-protected. Remove the password, then try again.";
+        }
+
+        return error?.message?.includes("too large")
+          ? error.message
+          : fallback;
+    }
+  }
+
+
+  function loadScript(src) {
+    loadScript.cache ||= new Map();
+
+    if (!loadScript.cache.has(src)) {
+      loadScript.cache.set(src, new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+
+        script.src = src;
+        script.async = true;
+        script.onload = resolve;
+        script.onerror = () => {
+          loadScript.cache.delete(src);
+          script.remove();
+
+          const error = new Error("A tool did not load. Check your connection, then try again.");
+          error.name = "LoadError";
+          reject(error);
+        };
+
+        document.head.append(script);
+      }));
+    }
+
+    return loadScript.cache.get(src);
+  }
+
+
+  // pdf-lib + pdf.js are ~850 KB, so they load when a PDF tool is first used.
+  function ensurePdfLibs() {
+    return Promise.all([
+      loadScript("https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"),
+      loadScript("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js")
+    ]).then(configurePdfJs);
   }
 
 
@@ -6379,6 +6379,7 @@
           <button
             class="image-enhance"
             type="button"
+            aria-label="Enhance page ${index + 1}"
           >
             Enhance
           </button>
@@ -6386,7 +6387,7 @@
           <button
             class="file-remove"
             type="button"
-            aria-label="Remove image"
+            aria-label="Remove page ${index + 1}"
           >
             ×
           </button>
@@ -6468,6 +6469,8 @@
 
 
     try {
+      await ensurePdfLibs();
+
       const output =
         await PDFLib.PDFDocument.create();
 
@@ -6792,6 +6795,10 @@
 
 
     try {
+      await ensurePdfLibs();
+
+      await loadTesseract();
+
       let text =
         "";
 
@@ -6858,59 +6865,13 @@
             );
 
 
-          const viewport =
-            page.getViewport({
-              scale:
-                1.55
-            });
-
-
           const canvas =
-            document.createElement(
-              "canvas"
+            await renderPageToCanvas(
+              page,
+              cappedViewport(page, 1.55, 6_000_000)
             );
 
-
-          canvas.width =
-            Math.ceil(
-              viewport.width
-            );
-
-
-          canvas.height =
-            Math.ceil(
-              viewport.height
-            );
-
-
-          const context =
-            canvas.getContext(
-              "2d",
-              {
-                alpha:
-                  false
-              }
-            );
-
-
-          context.fillStyle =
-            "#ffffff";
-
-
-          context.fillRect(
-            0,
-            0,
-            canvas.width,
-            canvas.height
-          );
-
-
-          await page.render({
-            canvasContext:
-              context,
-
-            viewport
-          }).promise;
+          page.cleanup();
 
 
           const result =
@@ -6986,7 +6947,8 @@
 
 
       showToast(
-        "OCR could not read this file."
+        pdfErrorMessage(error, "OCR could not read this file."),
+        6000
       );
     }
   }
@@ -7619,166 +7581,9 @@
   }
 
 
-  /* ==========================================================
-     19. LENIS / INTRO ANIMATION
-     ========================================================== */
-
-  function initializeLenis() {
-    if (
-      !window.Lenis
-      ||
-      reducedMotion
-    ) {
-      return;
-    }
-
-
-    const lenis =
-      new window.Lenis({
-        duration:
-          0.9,
-
-        smoothWheel:
-          true,
-
-        smoothTouch:
-          false
-      });
-
-
-    const frame = (time) => {
-
-      lenis.raf(
-        time
-      );
-
-
-      window.requestAnimationFrame(
-        frame
-      );
-
-    };
-
-
-    window.requestAnimationFrame(
-      frame
-    );
-  }
-
-
-  function animateIntro() {
-    if (
-      !window.anime
-      ||
-      reducedMotion
-    ) {
-      return;
-    }
-
-
-    window.anime
-      .timeline({
-        easing:
-          "easeOutExpo"
-      })
-
-      .add({
-        targets:
-          ".topbar",
-
-        translateY: [
-          -16,
-          0
-        ],
-
-        opacity: [
-          0,
-          1
-        ],
-
-        duration:
-          650
-      })
-
-      .add(
-        {
-          targets:
-            ".hero__copy h1 span",
-
-          translateY: [
-            38,
-            0
-          ],
-
-          opacity: [
-            0,
-            1
-          ],
-
-          delay:
-            window.anime.stagger(
-              70
-            ),
-
-          duration:
-            850
-        },
-        "-=350"
-      )
-
-      .add(
-        {
-          targets: [
-            ".hero__lede",
-            ".hero__actions"
-          ],
-
-          translateY: [
-            16,
-            0
-          ],
-
-          opacity: [
-            0,
-            1
-          ],
-
-          delay:
-            window.anime.stagger(
-              80
-            ),
-
-          duration:
-            620
-        },
-        "-=560"
-      )
-
-      .add(
-        {
-          targets:
-            ".paper-sheet",
-
-          translateY: [
-            25,
-            0
-          ],
-
-          opacity: [
-            0,
-            1
-          ],
-
-          delay:
-            window.anime.stagger(
-              90
-            ),
-
-          duration:
-            760
-        },
-        "-=620"
-      );
+  // Tesseract is large and only OCR needs it, so fetch it on first use.
+  function loadTesseract() {
+    return loadScript("https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js");
   }
 
 
@@ -7818,8 +7623,6 @@
 
 
   function initialize() {
-    configurePdfJs();
-
     bindNavigation();
 
     bindMergeTool();
@@ -7837,10 +7640,6 @@
     bindOcrTool();
 
     initializeSortableLists();
-
-    initializeLenis();
-
-    animateIntro();
 
     renderMergeFiles();
 
@@ -7873,16 +7672,7 @@
 
 /* ============================================================
    MAZEDOCS V2 — UNIVERSAL CONVERTER
-   200 MB FRONTEND FLOW
-
-   UNIVERSAL CONVERTER:
-     Browser -> Railway POST /api -> converted result
-
-   WHY:
-   The Universal Converter no longer sends its file through a
-   Vercel Function. The browser uploads directly to the dedicated
-   Railway Python converter, which can accept MazeDocs files up to
-   the application's 200 MB ceiling.
+   Browser -> POST /api (Vercel Python Function, server.py) -> file
    ============================================================ */
 
 (() => {
@@ -7978,14 +7768,9 @@
      02. LIMITS / ENDPOINTS
      ========================================================== */
 
-  /*
-   * MazeDocs application ceiling.
-   *
-   * The browser sends Universal Converter uploads directly to
-   * the Railway backend instead of through a Vercel Function.
-   */
-  const MAX_CONVERTER_FILE_BYTES =
-    200 * 1024 * 1024;
+  // Updated from GET /api. Vercel Functions cap request bodies at 4.5 MB.
+  let MAX_CONVERTER_FILE_BYTES =
+    4 * 1024 * 1024;
 
 
   /*
@@ -8000,7 +7785,7 @@
     String(
       window.MAZEDOCS_API_BASE
       ||
-      "https://mazedocs-converter-production.up.railway.app"
+      ""
     ).replace(
       /\/$/,
       ""
@@ -8873,13 +8658,13 @@
 
     if (!online) {
       strong.textContent =
-        "Converter API offline";
+        "Converter unavailable";
 
 
       small.textContent =
         message
         ||
-        "Start the MazeDocs converter backend or redeploy the API.";
+        "The conversion server did not answer. Try again in a minute.";
 
 
       return;
@@ -8892,7 +8677,7 @@
 
 
       small.textContent =
-        "LibreOffice detected · Universal Converter supports files up to 200 MB.";
+        `Every format is available · files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}.`;
     }
     else {
       strong.textContent =
@@ -8900,7 +8685,7 @@
 
 
       small.textContent =
-        "Railway converter online · modern formats ready · legacy .doc, .ppt, and .xls need LibreOffice.";
+        `Modern formats ready · files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)} · old .doc, .ppt and .xls files are not supported here.`;
     }
   }
 
@@ -9034,23 +8819,10 @@
       false;
 
 
-    if (
-      state.file.size >=
-      50 * 1024 * 1024
-    ) {
-      routeNote.textContent =
-        `Large file · ${formatFileSize(state.file.size)} will upload directly to the MazeDocs converter. Keep this tab open while it uploads.`;
-    }
-    else if (
+    routeNote.textContent =
       state.libreOffice
-    ) {
-      routeNote.textContent =
-        "Full Railway conversion engine online · background conversion jobs enabled · files up to 200 MB supported.";
-    }
-    else {
-      routeNote.textContent =
-        "Railway converter online · legacy .doc, .ppt, and .xls need LibreOffice.";
-    }
+        ? "Pick the file type you want back."
+        : "Pick the file type you want back. Old .doc, .ppt and .xls files are not supported here.";
   }
 
 
@@ -9065,7 +8837,7 @@
       MAX_CONVERTER_FILE_BYTES
     ) {
       toast(
-        `Maximum file size is 200 MB. This file is ${formatFileSize(file.size)}.`
+        `The converter takes files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}. This file is ${formatFileSize(file.size)}.`
       );
 
 
@@ -9122,7 +8894,7 @@
 
 
     fileMeta.textContent =
-      `${formatFileSize(file.size)} · Railway converter`;
+      `${formatFileSize(file.size)}`;
 
 
     populateTargets();
@@ -9221,7 +8993,7 @@
       50 * 1024 * 1024
     ) {
       selectedDescription.textContent =
-        `${route.description} This ${formatFileSize(state.file.size)} file will upload directly to the MazeDocs Railway converter.`;
+        `${route.description} Your file is sent to the MazeDocs converter, converted, then deleted.`;
     }
 
 
@@ -9233,113 +9005,6 @@
   /* ==========================================================
      08. RESPONSE HELPERS
      ========================================================== */
-
-  async function readErrorResponse(
-    response
-  ) {
-    const contentType =
-      response.headers.get(
-        "content-type"
-      )
-      ||
-      "";
-
-
-    if (
-      contentType.includes(
-        "application/json"
-      )
-    ) {
-      try {
-        const data =
-          await response.json();
-
-
-        return (
-          data.detail
-          ||
-          data.message
-          ||
-          data.error
-          ||
-          `Request failed (${response.status}).`
-        );
-      }
-      catch {
-        return `Request failed (${response.status}).`;
-      }
-    }
-
-
-    const text =
-      await response.text();
-
-
-    if (
-      /<!doctype|<html/i.test(
-        text
-      )
-    ) {
-      return "The expected MazeDocs API endpoint was not reached.";
-    }
-
-
-    return (
-      text.trim().slice(
-        0,
-        220
-      )
-      ||
-      `Request failed (${response.status}).`
-    );
-  }
-
-
-  function filenameFromDisposition(
-    response,
-    fallback
-  ) {
-    const disposition =
-      response.headers.get(
-        "content-disposition"
-      )
-      ||
-      "";
-
-
-    const encodedMatch =
-      disposition.match(
-        /filename\*=UTF-8''([^;]+)/i
-      );
-
-
-    const plainMatch =
-      disposition.match(
-        /filename="?([^";]+)"?/i
-      );
-
-
-    if (encodedMatch) {
-      return sanitizeDownloadName(
-        decodeURIComponent(
-          encodedMatch[1]
-        ),
-        fallback
-      );
-    }
-
-
-    if (plainMatch) {
-      return sanitizeDownloadName(
-        plainMatch[1],
-        fallback
-      );
-    }
-
-
-    return fallback;
-  }
-
 
   function downloadBlob(
     blob,
@@ -9383,46 +9048,6 @@
       },
       900
     );
-  }
-
-
-  function downloadFromUrl(
-    url,
-    filename
-  ) {
-    const link =
-      document.createElement(
-        "a"
-      );
-
-
-    link.href =
-      url;
-
-
-    /*
-     * download is honored when the storage URL allows it.
-     * Otherwise the URL opens normally and the provider serves
-     * the file using its own Content-Disposition header.
-     */
-    link.download =
-      filename
-      ||
-      "";
-
-
-    link.rel =
-      "noopener";
-
-
-    document.body.appendChild(
-      link
-    );
-
-
-    link.click();
-
-    link.remove();
   }
 
 
@@ -9532,372 +9157,105 @@
   }
 
 
-  function uploadConversionJob() {
-    return new Promise(
-      (resolve, reject) => {
-        const form =
-          new FormData();
+  function convertThroughApi() {
+    return new Promise((resolve, reject) => {
+      const form = new FormData();
 
+      form.append("file", state.file);
+      form.append("target", state.target);
 
-        form.append(
-          "file",
-          state.file
-        );
+      const request = new XMLHttpRequest();
 
+      request.open("POST", `${API_BASE}/api`, true);
+      request.responseType = "blob";
 
-        form.append(
-          "target",
-          state.target
-        );
+      request.upload.addEventListener("progress", (event) => {
+        if (!event.lengthComputable) {
+          return;
+        }
 
+        const percent = Math.round((event.loaded / event.total) * 100);
 
-        const request =
-          new XMLHttpRequest();
+        setRunButton(`Uploading ${percent}%…`);
+        setConversionMessage(`Uploading · ${percent}%`);
+      });
 
+      request.upload.addEventListener("load", () => {
+        setRunButton("Converting…");
+        setConversionMessage("Upload complete. Converting your file…");
+      });
 
-        request.open(
-          "POST",
-          `${API_BASE}/api/jobs`,
-          true
-        );
+      request.addEventListener("load", async () => {
+        if (request.status >= 200 && request.status < 300) {
+          const fallback =
+            `${state.file.name.replace(/\.[^.]+$/, "")}.${selectedRouteDefinition()?.extension || state.target}`;
 
+          downloadBlob(request.response, filenameFromXHR(request, fallback));
+          resolve();
+          return;
+        }
 
-        request.responseType =
-          "text";
+        if (request.status === 413) {
+          reject(new Error(
+            `This file is too large for the online converter (limit ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}).`
+          ));
+          return;
+        }
 
+        if (request.status === 504) {
+          reject(new Error("The conversion took too long. Try a smaller file."));
+          return;
+        }
 
-        request.upload.addEventListener(
-          "loadstart",
-          () => {
-            setRunButton(
-              "Uploading 0%…"
-            );
+        const message = await errorMessageFromBlob(request.response, request.status);
 
+        reject(new Error(
+          /RESPONSE_PAYLOAD_TOO_LARGE/i.test(message)
+            ? "The converted file is too large to send back. Try fewer pages or a smaller file."
+            : message
+        ));
+      });
 
-            setConversionMessage(
-              `Uploading ${formatFileSize(state.file.size)} to the MazeDocs converter…`
-            );
-          }
-        );
+      request.addEventListener("error", () => {
+        reject(new Error("Could not reach the converter. Check your connection and try again."));
+      });
 
-
-        request.upload.addEventListener(
-          "progress",
-          (event) => {
-            if (!event.lengthComputable) {
-              setRunButton(
-                "Uploading…"
-              );
-
-              return;
-            }
-
-
-            const percent =
-              Math.min(
-                100,
-                Math.round(
-                  (
-                    event.loaded /
-                    event.total
-                  )
-                  *
-                  100
-                )
-              );
-
-
-            setRunButton(
-              `Uploading ${percent}%…`
-            );
-
-
-            setConversionMessage(
-              `Uploading to the MazeDocs converter · ${percent}%`
-            );
-          }
-        );
-
-
-        request.upload.addEventListener(
-          "load",
-          () => {
-            setRunButton(
-              "Starting conversion…"
-            );
-
-
-            setConversionMessage(
-              "Upload complete. Starting the conversion job…"
-            );
-          }
-        );
-
-
-        request.addEventListener(
-          "load",
-          () => {
-            let data = null;
-
-            try {
-              data = JSON.parse(
-                request.responseText
-                ||
-                "{}"
-              );
-            }
-            catch {
-              data = null;
-            }
-
-
-            if (
-              request.status >= 200
-              &&
-              request.status < 300
-              &&
-              data?.job_id
-            ) {
-              resolve(
-                data.job_id
-              );
-
-              return;
-            }
-
-
-            reject(
-              new Error(
-                data?.detail
-                ||
-                data?.message
-                ||
-                `Could not start conversion (${request.status}).`
-              )
-            );
-          }
-        );
-
-
-        request.addEventListener(
-          "error",
-          () => {
-            reject(
-              new Error(
-                "Could not upload the file to the MazeDocs converter."
-              )
-            );
-          }
-        );
-
-
-        request.timeout =
-          0;
-
-
-        request.send(
-          form
-        );
-      }
-    );
+      request.send(form);
+    });
   }
 
 
-  function wait(milliseconds) {
-    return new Promise(
-      (resolve) => {
-        window.setTimeout(
-          resolve,
-          milliseconds
-        );
-      }
-    );
-  }
+  // Asks the API once which engine it has and how large an upload it accepts.
+  let engineCheck = null;
 
+  function checkEngine() {
+    engineCheck ||= fetch(`${API_BASE}/api`, { headers: { Accept: "application/json" } })
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(`Converter returned ${response.status}.`);
+        }
 
-  function elapsedLabel(startedAt) {
-    const seconds =
-      Math.max(
-        0,
-        Math.floor(
-          (
-            Date.now()
-            -
-            startedAt
-          )
-          /
-          1000
-        )
-      );
+        return response.json();
+      })
+      .then((data) => {
+        if (Number(data.max_upload_bytes) > 0) {
+          MAX_CONVERTER_FILE_BYTES = Number(data.max_upload_bytes);
+        }
 
+        setEngineStatus(true, Boolean(data.libreoffice_available));
+      })
+      .catch((error) => {
+        console.error(error);
+        engineCheck = null;
+        setEngineStatus(false, false);
+      })
+      .finally(() => {
+        if (state.file) {
+          populateTargets();
+        }
+      });
 
-    const minutes =
-      Math.floor(
-        seconds /
-        60
-      );
-
-
-    const remainder =
-      seconds % 60;
-
-
-    if (minutes > 0) {
-      return `${minutes}m ${String(remainder).padStart(2, "0")}s`;
-    }
-
-
-    return `${seconds}s`;
-  }
-
-
-  async function waitForConversionJob(
-    jobId
-  ) {
-    const startedAt =
-      Date.now();
-
-
-    while (true) {
-      const response =
-        await fetch(
-          `${API_BASE}/api/jobs/${encodeURIComponent(jobId)}`,
-          {
-            cache:
-              "no-store"
-          }
-        );
-
-
-      const data =
-        await response.json().catch(
-          () => ({})
-        );
-
-
-      if (!response.ok) {
-        throw new Error(
-          data.detail
-          ||
-          data.message
-          ||
-          `Could not read conversion status (${response.status}).`
-        );
-      }
-
-
-      if (
-        data.status ===
-        "done"
-      ) {
-        return data;
-      }
-
-
-      if (
-        data.status ===
-        "error"
-      ) {
-        throw new Error(
-          data.error
-          ||
-          "Conversion failed."
-        );
-      }
-
-
-      const elapsed =
-        elapsedLabel(
-          startedAt
-        );
-
-
-      setRunButton(
-        `Converting… ${elapsed}`
-      );
-
-
-      setConversionMessage(
-        `MazeDocs is rebuilding your ${state.source.toUpperCase()} as ${state.target.toUpperCase()} · ${elapsed}. Keep this tab open; the conversion is still running.`
-      );
-
-
-      await wait(
-        1800
-      );
-    }
-  }
-
-
-  function triggerJobDownload(
-    jobId,
-    filename
-  ) {
-    const link =
-      document.createElement(
-        "a"
-      );
-
-
-    link.href =
-      `${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/download`;
-
-
-    if (filename) {
-      link.download =
-        filename;
-    }
-
-
-    link.rel =
-      "noopener";
-
-
-    document.body.appendChild(
-      link
-    );
-
-
-    link.click();
-    link.remove();
-  }
-
-
-  async function convertThroughRailway() {
-    const jobId =
-      await uploadConversionJob();
-
-
-    setRunButton(
-      "Converting… 0s"
-    );
-
-
-    setConversionMessage(
-      "Upload complete. MazeDocs is now converting the file in the background…"
-    );
-
-
-    const result =
-      await waitForConversionJob(
-        jobId
-      );
-
-
-    setRunButton(
-      "Downloading…"
-    );
-
-
-    setConversionMessage(
-      "Conversion complete. Your download is starting…"
-    );
-
-
-    triggerJobDownload(
-      jobId,
-      result.filename
-    );
+    return engineCheck;
   }
 
 
@@ -9938,7 +9296,7 @@
       MAX_CONVERTER_FILE_BYTES
     ) {
       toast(
-        "MazeDocs currently supports files up to 200 MB."
+        `The converter takes files up to ${formatFileSize(MAX_CONVERTER_FILE_BYTES)}.`
       );
 
 
@@ -9982,7 +9340,7 @@
 
 
     try {
-      await convertThroughRailway();
+      await convertThroughApi();
 
 
       toast(
@@ -10153,18 +9511,10 @@
 
   clearConverter();
 
-  /*
- * Railway Docker image already includes LibreOffice.
- * Do not expose a public health request on page load.
- */
-setEngineStatus(
-  true,
-  true
-);
-
-if (state.file) {
-  populateTargets();
-}
+  // Checked when the converter is first opened, not on page load.
+  document
+    .querySelector('[data-tool="convert"]')
+    ?.addEventListener("click", checkEngine, { once: true });
 })();
 
 /* ============================================================

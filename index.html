@@ -11,18 +11,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="stylesheet" href="styles.css" />
 
-  <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/animejs@3.2.2/lib/anime.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/@studio-freight/lenis@1.0.42/dist/lenis.min.js" defer></script>
   <script src="script.js" defer></script>
 </head>
 
 <body>
+  <a class="skip-link" href="#tools">Skip to the tools</a>
   <noscript class="noscript">MazeDocs requires JavaScript to process files in your browser.</noscript>
 
   <header class="topbar window-chrome">
@@ -35,29 +32,19 @@
     </a>
 
     <div class="privacy-chip">
-      <i></i>
-      <span>PRIVATE MODE</span>
+      <i aria-hidden="true"></i>
       <b>Files stay in your browser</b>
     </div>
 
     <button class="topbar__tools" id="open-tools-button" type="button">
-      Open tools <span>↓</span>
+      Open tools <span aria-hidden="true">↓</span>
     </button>
   </header>
 
-  <div class="screen-noise" aria-hidden="true"></div>
-
   <main>
     <section class="hero" id="home">
-      <div class="hero__rail">
-        <span>MAZEDOCS CAMPUS OS / V2</span>
-        <span>UTILITY MODE · LOCAL FIRST</span>
-      </div>
-
       <div class="hero__grid">
         <div class="hero__copy">
-          <p class="eyebrow">Student utility operating system</p>
-
           <h1>
             <span>YOUR FILES.</span>
             <span class="hero__accent">ONE DESK.</span>
@@ -65,14 +52,14 @@
           </h1>
 
           <p class="hero__lede">
-            A playful browser-based utility desk for the document chores students do every day — merge, reorder, compress, scan, OCR, and build one final submission.
+            Merge, reorder, compress, scan and OCR the files your classes ask for, then hand in one clean PDF. The PDF and image tools run in your browser.
           </p>
 
           <div class="hero__actions">
             <button class="button button--primary" id="hero-tools-button" type="button">
-              Choose a tool <span>↘</span>
+              Choose a tool <span aria-hidden="true">↘</span>
             </button>
-            <span>Free to use · Local-first processing</span>
+            <span>No account needed</span>
           </div>
         </div>
 
@@ -96,67 +83,54 @@
           <div class="hero-tab hero-tab--three">SCAN</div>
         </div>
       </div>
-
-      <div class="hero__footer">
-        <span>PDF</span>
-        <span>JPG / PNG / WEBP</span>
-        <span>OCR</span>
-        <span>CAMERA READY</span>
-      </div>
     </section>
 
     <section class="tool-index campus-window" id="tools">
       <div class="section-heading">
-        <div>
-          <p class="eyebrow">01 / Utility Launcher</p>
-          <h2>Pick a utility.</h2>
-        </div>
+        <h2>Pick a tool.</h2>
         <p>
-          Each tool opens like its own mini app. Your files stay local whenever the browser can handle the job.
+          It opens below. Your files stay on your device whenever the browser can handle the job.
         </p>
       </div>
 
       <div class="tool-grid">
-        <button class="tool-card is-active" type="button" data-tool="merge">
-          <span>01</span><strong>Merge PDF</strong><p>Combine multiple PDFs into one file.</p><i>↗</i>
+        <button class="tool-card is-active" type="button" data-tool="merge" aria-pressed="true">
+          <span>01</span><strong>Merge PDF</strong><p>Combine multiple PDFs into one file.</p><i aria-hidden="true">↗</i>
         </button>
 
-        <button class="tool-card" type="button" data-tool="organize">
-          <span>02</span><strong>Organize PDF</strong><p>Reorder, rotate, delete, and extract pages.</p><i>↗</i>
+        <button class="tool-card" type="button" data-tool="organize" aria-pressed="false">
+          <span>02</span><strong>Organize PDF</strong><p>Reorder, rotate, delete, and extract pages.</p><i aria-hidden="true">↗</i>
         </button>
 
-        <button class="tool-card" type="button" data-tool="compress">
-          <span>03</span><strong>Compress PDF</strong><p>Shrink large PDFs for LMS upload limits.</p><i>↗</i>
+        <button class="tool-card" type="button" data-tool="compress" aria-pressed="false">
+          <span>03</span><strong>Compress PDF</strong><p>Shrink large PDFs for LMS upload limits.</p><i aria-hidden="true">↗</i>
         </button>
 
-        <button class="tool-card" type="button" data-tool="images">
-          <span>04</span><strong>Images → PDF</strong><p>Turn screenshots or photos into one PDF.</p><i>↗</i>
+        <button class="tool-card" type="button" data-tool="images" aria-pressed="false">
+          <span>04</span><strong>Images → PDF</strong><p>Turn screenshots or photos into one PDF.</p><i aria-hidden="true">↗</i>
         </button>
 
-        <button class="tool-card" type="button" data-tool="scan">
-          <span>05</span><strong>Scan to PDF</strong><p>Use your phone camera to create a document.</p><i>↗</i>
+        <button class="tool-card" type="button" data-tool="scan" aria-pressed="false">
+          <span>05</span><strong>Scan to PDF</strong><p>Use your phone camera to create a document.</p><i aria-hidden="true">↗</i>
         </button>
 
-        <button class="tool-card" type="button" data-tool="ocr">
-          <span>06</span><strong>Extract Text</strong><p>OCR screenshots, notes, and scanned PDFs.</p><i>↗</i>
+        <button class="tool-card" type="button" data-tool="ocr" aria-pressed="false">
+          <span>06</span><strong>Extract Text</strong><p>OCR screenshots, notes, and scanned PDFs.</p><i aria-hidden="true">↗</i>
         </button>
 
-        <button class="tool-card tool-card--wide converter-card" type="button" data-tool="convert">
+        <button class="tool-card tool-card--wide converter-card" type="button" data-tool="convert" aria-pressed="false">
           <span>07</span>
           <div>
             <strong>Universal Converter</strong>
             <p>PDF, Word, PowerPoint, spreadsheets, text, and images — convert common student file formats from one desk.</p>
           </div>
-          <i>↗</i>
+          <i aria-hidden="true">↗</i>
         </button>
       </div>
     </section>
 
     <section class="workspace campus-workbench" id="workspace">
       <div class="workspace__topbar">
-        <div class="window-dots" aria-hidden="true">
-          <i></i><i></i><i></i>
-        </div>
         <div>
           <span class="mono-label">ACTIVE TOOL</span>
           <strong id="workspace-title">Merge PDF</strong>
@@ -173,7 +147,7 @@
         <input id="merge-input" type="file" accept="application/pdf" multiple hidden />
 
         <div class="drop-area" id="merge-drop">
-          <div class="drop-area__icon">+</div>
+          <div class="drop-area__icon" aria-hidden="true">+</div>
           <strong>Drop PDF files here</strong>
           <span>or choose files from your device</span>
           <button class="button button--primary" id="merge-choose-button" type="button">Choose PDFs</button>
@@ -229,11 +203,11 @@
 
         <div class="settings-card" id="compress-settings" hidden>
           <div class="settings-card__row">
-            <div><span class="mono-label">QUALITY</span><strong id="compress-quality-label">72%</strong></div>
-            <input id="compress-quality" type="range" min="40" max="90" value="72" />
+            <div><label class="mono-label" for="compress-quality">QUALITY</label><strong id="compress-quality-label" aria-hidden="true">72%</strong></div>
+            <input id="compress-quality" type="range" min="40" max="90" value="72" aria-describedby="compress-quality-scale" />
           </div>
 
-          <div class="quality-scale"><span>Smaller file</span><span>Sharper pages</span></div>
+          <div class="quality-scale" id="compress-quality-scale"><span>Smaller file</span><span>Sharper pages</span></div>
           <button class="button button--primary button--full" id="compress-build-button" type="button">Compress PDF</button>
         </div>
       </section>
@@ -247,7 +221,7 @@
         <input id="images-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple hidden />
 
         <div class="drop-area" id="images-drop">
-          <div class="drop-area__icon">+</div>
+          <div class="drop-area__icon" aria-hidden="true">+</div>
           <strong>Drop images here</strong>
           <span>JPG · PNG · WEBP</span>
           <button class="button button--primary" id="images-choose-button" type="button">Choose images</button>
@@ -304,9 +278,9 @@
           <button class="button button--primary" id="ocr-choose-button" type="button">Select file</button>
         </div>
 
-        <div class="ocr-progress" id="ocr-progress" hidden>
+        <div class="ocr-progress" id="ocr-progress" role="status" aria-live="polite" hidden>
           <div><span id="ocr-status">Preparing OCR</span><strong id="ocr-percent">0%</strong></div>
-          <div class="progress-track"><i id="ocr-progress-fill"></i></div>
+          <div class="progress-track" aria-hidden="true"><i id="ocr-progress-fill"></i></div>
         </div>
 
         <div class="ocr-result" id="ocr-result" hidden>
@@ -318,14 +292,14 @@
             </div>
           </div>
 
-          <textarea id="ocr-output" spellcheck="false"></textarea>
+          <textarea id="ocr-output" spellcheck="false" aria-label="Extracted text"></textarea>
         </div>
       </section>
 
       <section class="tool-panel converter-panel" data-tool-panel="convert" hidden>
         <div class="tool-panel__intro">
           <div>
-            <span class="mono-label">V2 / UNIVERSAL CONVERTER</span>
+            <span class="mono-label">CONVERT</span>
             <h3>Change the format.</h3>
           </div>
 
@@ -335,11 +309,11 @@
           </p>
         </div>
 
-        <div class="converter-status" id="converter-engine-status">
+        <div class="converter-status" id="converter-engine-status" role="status" aria-live="polite">
           <span class="converter-status__lamp"></span>
           <div>
             <strong>Checking converter engine…</strong>
-            <small>Connecting to the MazeDocs V2 API.</small>
+            <small>Connecting to the conversion server.</small>
           </div>
         </div>
 
@@ -351,8 +325,7 @@
         />
 
         <div class="drop-area converter-drop" id="converter-drop">
-          <div class="converter-drop__badge">V2</div>
-          <div class="drop-area__icon">⇄</div>
+          <div class="drop-area__icon" aria-hidden="true">⇄</div>
           <strong>Drop a file to convert</strong>
           <span>PDF · DOC / DOCX · PPT / PPTX · XLS / XLSX · CSV · JSON · TXT · images</span>
           <button class="button button--primary" id="converter-choose-button" type="button">Choose a file</button>
@@ -538,19 +511,17 @@
         </section>
       </div>
 
-      <div class="processing-overlay" id="processing-overlay" hidden>
+      <div class="processing-overlay" id="processing-overlay" role="status" aria-live="polite" hidden>
         <div class="processing-overlay__card">
           <span class="mono-label">MAZEDOCS / WORKING</span>
           <h3 id="processing-title">Building your file.</h3>
           <p id="processing-detail">Processing locally in your browser.</p>
-          <div class="processing-line"><i></i></div>
+          <div class="processing-line" aria-hidden="true"><i></i></div>
         </div>
       </div>
     </section>
 
     <section class="privacy-section campus-banner">
-      <div class="privacy-section__number">02</div>
-
       <div class="privacy-section__copy">
         <p class="eyebrow">Built around student reality</p>
         <h2>No account.<br />No daily limit.<br />No premium button.</h2>
@@ -581,11 +552,7 @@
       <div><strong>MazeDocs</strong><span>Free student document tools.</span></div>
     </div>
 
-    <div>
-      <span>V2</span><span>LOCAL-FIRST</span><span>STUDENT UTILITY OS</span><span>READY</span>
-    </div>
-
-    <a href="#home">Back to top ↑</a>
+    <a href="#home">Back to top <span aria-hidden="true">↑</span></a>
   </footer>
 
     <!-- =========================================================
@@ -599,7 +566,7 @@
     aria-haspopup="dialog"
     aria-controls="feedback-modal"
   >
-    Feedback <span>✦</span>
+    Feedback
   </button>
 
 
@@ -646,7 +613,7 @@
 
         <div class="feedback-field">
 
-          <span class="feedback-label">
+          <span class="feedback-label" aria-hidden="true">
             Overall rating
           </span>
 
@@ -659,7 +626,8 @@
 
           <div
             class="feedback-stars"
-            aria-label="Choose a rating from 1 to 5 stars"
+            role="group"
+            aria-label="Overall rating, 1 to 5 stars"
           >
 
             <button

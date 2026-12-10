@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import fitz
 import markdown
@@ -38,7 +39,10 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, 
 register_heif_opener()
 
 ROOT = Path(__file__).resolve().parent
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+# Vercel Functions reject request and response bodies over 4.5 MB; leave room for multipart overhead.
+MAX_UPLOAD_BYTES = 4 * 1024 * 1024 if ON_VERCEL else 200 * 1024 * 1024
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024 + 400 * 1024 if ON_VERCEL else None
 
 app = FastAPI(
     title="MazeDocs V2 API",
@@ -204,7 +208,11 @@ def response_for(path: Path, download_name: str | None = None) -> Response:
         content=data,
         media_type=mime_for(path),
         headers={
-            "Content-Disposition": f'attachment; filename="{name}"',
+            # ASCII fallback plus RFC 5987 form, so names like "Résumé.pdf" don't break the header.
+            "Content-Disposition": (
+                f'attachment; filename="{name.encode("ascii", "ignore").decode() or "mazedocs-file"}"; '
+                f"filename*=UTF-8''{quote(name)}"
+            ),
             "Cache-Control": "no-store",
         },
     )
@@ -559,7 +567,7 @@ def basic_pptx_to_pdf(input_path: Path, output_path: Path) -> None:
 
 
 def xlsx_to_json(input_path: Path, output_path: Path) -> None:
-    workbook = load_workbook(input_path, data_only=True, read_only=True)
+    workbook = load_workbook(io.BytesIO(input_path.read_bytes()), data_only=True, read_only=True)
     result: dict[str, list[dict[str, Any]]] = {}
 
     for sheet in workbook.worksheets:
@@ -580,7 +588,7 @@ def xlsx_to_json(input_path: Path, output_path: Path) -> None:
 
 
 def xlsx_to_csv(input_path: Path, output_path: Path, workdir: Path) -> Path:
-    workbook = load_workbook(input_path, data_only=True, read_only=True)
+    workbook = load_workbook(io.BytesIO(input_path.read_bytes()), data_only=True, read_only=True)
 
     if len(workbook.worksheets) == 1:
         sheet = workbook.worksheets[0]
@@ -605,7 +613,7 @@ def xlsx_to_csv(input_path: Path, output_path: Path, workdir: Path) -> Path:
 
 
 def xlsx_to_basic_pdf(input_path: Path, output_path: Path) -> None:
-    workbook = load_workbook(input_path, data_only=True, read_only=True)
+    workbook = load_workbook(io.BytesIO(input_path.read_bytes()), data_only=True, read_only=True)
     styles = getSampleStyleSheet()
     story = []
 
@@ -934,7 +942,6 @@ def health_payload() -> dict[str, Any]:
         "service": "MazeDocs V2",
         "engine": "python-converter",
         "libreoffice_available": bool(executable),
-        "libreoffice_path": executable,
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         "supported_inputs": sorted(ROUTES.keys()),
     }
@@ -992,7 +999,7 @@ async def convert_upload(
     if len(payload) > MAX_UPLOAD_BYTES:
         raise HTTPException(
             413,
-            f"This file is larger than the MazeDocs {MAX_UPLOAD_BYTES // (1024 * 1024)} MB application limit.",
+            f"This file is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB converter limit.",
         )
 
     with tempfile.TemporaryDirectory(
@@ -1019,6 +1026,12 @@ async def convert_upload(
                 500,
                 f"Conversion failed: {error}",
             ) from error
+
+        if MAX_RESPONSE_BYTES and output_path.stat().st_size > MAX_RESPONSE_BYTES:
+            raise HTTPException(
+                422,
+                "The converted file is too large to send back. Try fewer pages or a smaller file.",
+            )
 
         final_name = output_path.name
 

@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-09T23:58:13.325Z",
+        "reason": "Claude: enhancement/crop modal <img> src is set by script.js when a page is opened; not a shipped broken image"
+      }
+    ]
+  }
+}
