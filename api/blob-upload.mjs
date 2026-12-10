@@ -34,8 +34,13 @@ export async function POST(request) {
 
 
 // Daily sweep (vercel.json crons): removes converted files the browser never
-// picked up. Only touches results/ older than an hour, so calling it is harmless.
-export async function GET() {
+// picked up. Vercel sends CRON_SECRET with cron calls; anyone else is refused,
+// since listing counts against the Blob operations allowance.
+export async function GET(request) {
+  if (!process.env.CRON_SECRET || request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
   const { list, del } = await import("@vercel/blob");
   const cutoff = Date.now() - 60 * 60 * 1000;
   let cursor;

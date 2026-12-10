@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import csv
 import html as html_lib
 import io
@@ -64,39 +65,30 @@ def blob_host() -> str | None:
     return f"{store_id.lower()}.public.blob.vercel-storage.com"
 
 
-def work_root() -> str:
-    """Folder with the most free space. On Vercel the Python packages fill most of /tmp,
-    so memory-backed /dev/shm can hold bigger files when it exists."""
-    choices = [tempfile.gettempdir()]
+# On Vercel the Python packages fill most of /tmp (about 116 MB left), so Blob jobs keep
+# the upload and the result in memory (memfd) and link them into the work folder.
+IN_MEMORY_FILES = hasattr(os, "memfd_create") and os.path.isdir("/proc/self/fd")
+_memory_files: dict[str, list[int]] = {}
 
-    if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK):
-        choices.append("/dev/shm")
-
-    return max(choices, key=lambda path: shutil.disk_usage(path).free)
-
-
-# On Linux the uploaded file can live in memory (memfd) instead of the small /tmp.
-IN_MEMORY_UPLOADS = hasattr(os, "memfd_create") and os.path.isdir("/proc/self/fd")
-_memory_files: dict[str, int] = {}
+# One big (Blob) job per instance at a time: each can hold ~400 MB in memory.
+BIG_JOBS = asyncio.Semaphore(1)
 
 
 def blob_limit() -> int:
-    """Largest Blob upload this instance can handle."""
-    if not (ON_VERCEL and blob_host()):
-        return 0
-
-    if IN_MEMORY_UPLOADS:
-        return MAX_FILE_BYTES
-
-    # Input and result both sit on disk.
-    free = shutil.disk_usage(work_root()).free
-    return max(0, min(MAX_FILE_BYTES, (free - 32 * 1024 * 1024) // 2))
+    """Largest Blob upload this instance accepts (0 = no Blob, post files directly)."""
+    return MAX_FILE_BYTES if ON_VERCEL and blob_host() and IN_MEMORY_FILES else 0
 
 
-def release_memory_file(path: Path) -> None:
-    fd = _memory_files.pop(str(path), None)
+def memory_link(path: Path) -> int:
+    """Make `path` a link to a new in-memory file; returns its descriptor."""
+    fd = os.memfd_create(path.name)
+    _memory_files.setdefault(str(path.parent), []).append(fd)
+    path.symlink_to(f"/proc/{os.getpid()}/fd/{fd}")
+    return fd
 
-    if fd is not None:
+
+def release_memory_files(workdir: Path) -> None:
+    for fd in _memory_files.pop(str(workdir), []):
         os.close(fd)
 
 
@@ -1021,9 +1013,6 @@ def health_payload() -> dict[str, Any]:
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         # Larger files can be uploaded to Vercel Blob first, when a store is connected.
         "max_blob_bytes": blob_limit(),
-        "work_dir": work_root(),
-        "work_free_bytes": shutil.disk_usage(work_root()).free,
-        "in_memory_uploads": IN_MEMORY_UPLOADS,
         "supported_inputs": sorted(ROUTES.keys()),
     }
 
@@ -1049,11 +1038,11 @@ def resolve_route(filename: str, target: str) -> tuple[str, str]:
 async def run_conversion(filename: str, target: str, fill_input, result_to_blob: bool = False) -> Response:
     """fill_input(path) writes the source file and returns its size."""
     source, target = resolve_route(filename, target)
-    workdir = Path(tempfile.mkdtemp(prefix="mazedocs-", dir=work_root()))
+    workdir = Path(tempfile.mkdtemp(prefix="mazedocs-"))
     input_path = workdir / f"source.{source}"
 
     def remove_workdir() -> None:
-        release_memory_file(input_path)
+        release_memory_files(workdir)
         shutil.rmtree(workdir, ignore_errors=True)
 
     cleanup = BackgroundTask(remove_workdir)
@@ -1063,6 +1052,11 @@ async def run_conversion(filename: str, target: str, fill_input, result_to_blob:
 
         if size == 0:
             raise HTTPException(400, "The uploaded file is empty.")
+
+        if result_to_blob and IN_MEMORY_FILES:
+            # Every name convert_file can write its result to (see convert_file and xlsx_to_csv).
+            for name in {f"source-mazedocs.{target}", "source-mazedocs.zip", "source-pages.zip"}:
+                memory_link(workdir / name)
 
         try:
             # Conversions are CPU-bound; a thread keeps the server answering other requests.
@@ -1119,12 +1113,8 @@ def download_blob(url: str, destination: Path) -> int:
 
     size = 0
 
-    if IN_MEMORY_UPLOADS:
-        # Keep the upload in RAM and link it in under its usual name; converters just read the path.
-        fd = os.memfd_create("mazedocs-upload")
-        _memory_files[str(destination)] = fd
-        destination.symlink_to(f"/proc/{os.getpid()}/fd/{fd}")
-        output = os.fdopen(os.dup(fd), "wb")
+    if IN_MEMORY_FILES:
+        output = os.fdopen(os.dup(memory_link(destination)), "wb")
     else:
         output = destination.open("wb")
 
@@ -1149,7 +1139,11 @@ def download_blob(url: str, destination: Path) -> int:
             f"The server ran out of room for this file ({size // 1048576} MB read, {free // 1048576} MB free): {error}",
         ) from error
     finally:
-        delete_blob(url)
+        try:
+            delete_blob(url)
+        except Exception as error:
+            # Not fatal: uploads expire after a day anyway.
+            print(f"Could not delete upload: {error}")
 
     return size
 
@@ -1234,12 +1228,13 @@ async def convert_from_root_api(request: Request) -> Response:
     if not own_blob_url(url, "uploads"):
         raise HTTPException(400, "Unknown upload.")
 
-    return await run_conversion(
-        str(data.get("name") or "upload"),
-        str(data.get("target", "")),
-        lambda path: download_blob(url, path),
-        result_to_blob=True,
-    )
+    async with BIG_JOBS:
+        return await run_conversion(
+            str(data.get("name") or "upload"),
+            str(data.get("target", "")),
+            lambda path: download_blob(url, path),
+            result_to_blob=True,
+        )
 
 
 # Local all-in-one server routes. On Vercel, root static files can still be served normally.
