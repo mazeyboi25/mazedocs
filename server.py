@@ -1007,6 +1007,11 @@ def health_payload() -> dict[str, Any]:
         "max_blob_bytes": blob_limit(),
         "work_dir": work_root(),
         "work_free_bytes": shutil.disk_usage(work_root()).free,
+        "shm": (
+            {"writable": os.access("/dev/shm", os.W_OK), "free_bytes": shutil.disk_usage("/dev/shm").free}
+            if os.path.isdir("/dev/shm")
+            else None
+        ),
         "supported_inputs": sorted(ROUTES.keys()),
     }
 
