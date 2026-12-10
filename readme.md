@@ -149,17 +149,6 @@ http://localhost:8000
 
 The Docker image includes LibreOffice Writer, Impress, and Calc.
 
-## GitHub release
-
-Recommended V2 tag:
-
-```powershell
-git add .
-git commit -m "Release MazeDocs V2"
-git tag -a v2.0.0 -m "MazeDocs V2"
-git push origin main
-git push origin v2.0.0
-```
 
 ## Conversion quality notes
 
