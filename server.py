@@ -64,12 +64,23 @@ def blob_host() -> str | None:
     return f"{store_id.lower()}.public.blob.vercel-storage.com"
 
 
+def work_root() -> str:
+    """Folder with the most free space. On Vercel the Python packages fill most of /tmp,
+    so memory-backed /dev/shm can hold bigger files when it exists."""
+    choices = [tempfile.gettempdir()]
+
+    if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK):
+        choices.append("/dev/shm")
+
+    return max(choices, key=lambda path: shutil.disk_usage(path).free)
+
+
 def blob_limit() -> int:
     """Largest Blob upload this instance can handle: the input and its result both sit in /tmp."""
     if not (ON_VERCEL and blob_host()):
         return 0
 
-    free = shutil.disk_usage(tempfile.gettempdir()).free
+    free = shutil.disk_usage(work_root()).free
     return max(0, min(MAX_FILE_BYTES, (free - 32 * 1024 * 1024) // 2))
 
 
@@ -994,7 +1005,8 @@ def health_payload() -> dict[str, Any]:
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         # Larger files can be uploaded to Vercel Blob first, when a store is connected.
         "max_blob_bytes": blob_limit(),
-        "tmp_free_bytes": shutil.disk_usage(tempfile.gettempdir()).free,
+        "work_dir": work_root(),
+        "work_free_bytes": shutil.disk_usage(work_root()).free,
         "supported_inputs": sorted(ROUTES.keys()),
     }
 
@@ -1020,7 +1032,7 @@ def resolve_route(filename: str, target: str) -> tuple[str, str]:
 async def run_conversion(filename: str, target: str, fill_input, result_to_blob: bool = False) -> Response:
     """fill_input(path) writes the source file and returns its size."""
     source, target = resolve_route(filename, target)
-    workdir = Path(tempfile.mkdtemp(prefix="mazedocs-"))
+    workdir = Path(tempfile.mkdtemp(prefix="mazedocs-", dir=work_root()))
     cleanup = BackgroundTask(shutil.rmtree, workdir, ignore_errors=True)
 
     try:
