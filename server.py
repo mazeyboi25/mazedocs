@@ -64,6 +64,15 @@ def blob_host() -> str | None:
     return f"{store_id.lower()}.public.blob.vercel-storage.com"
 
 
+def blob_limit() -> int:
+    """Largest Blob upload this instance can handle: the input and its result both sit in /tmp."""
+    if not (ON_VERCEL and blob_host()):
+        return 0
+
+    free = shutil.disk_usage(tempfile.gettempdir()).free
+    return max(0, min(MAX_FILE_BYTES, (free - 32 * 1024 * 1024) // 2))
+
+
 def own_blob_url(url: str, folder: str) -> bool:
     """Only touch files in this project's store and folder (no fetching arbitrary URLs)."""
     host = blob_host()
@@ -984,7 +993,7 @@ def health_payload() -> dict[str, Any]:
         "libreoffice_available": bool(executable),
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         # Larger files can be uploaded to Vercel Blob first, when a store is connected.
-        "max_blob_bytes": MAX_FILE_BYTES if ON_VERCEL and blob_host() else 0,
+        "max_blob_bytes": blob_limit(),
         "tmp_free_bytes": shutil.disk_usage(tempfile.gettempdir()).free,
         "supported_inputs": sorted(ROUTES.keys()),
     }
