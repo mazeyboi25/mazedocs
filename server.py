@@ -75,13 +75,29 @@ def work_root() -> str:
     return max(choices, key=lambda path: shutil.disk_usage(path).free)
 
 
+# On Linux the uploaded file can live in memory (memfd) instead of the small /tmp.
+IN_MEMORY_UPLOADS = hasattr(os, "memfd_create") and os.path.isdir("/proc/self/fd")
+_memory_files: dict[str, int] = {}
+
+
 def blob_limit() -> int:
-    """Largest Blob upload this instance can handle: the input and its result both sit in /tmp."""
+    """Largest Blob upload this instance can handle."""
     if not (ON_VERCEL and blob_host()):
         return 0
 
+    if IN_MEMORY_UPLOADS:
+        return MAX_FILE_BYTES
+
+    # Input and result both sit on disk.
     free = shutil.disk_usage(work_root()).free
     return max(0, min(MAX_FILE_BYTES, (free - 32 * 1024 * 1024) // 2))
+
+
+def release_memory_file(path: Path) -> None:
+    fd = _memory_files.pop(str(path), None)
+
+    if fd is not None:
+        os.close(fd)
 
 
 def own_blob_url(url: str, folder: str) -> bool:
@@ -1007,11 +1023,7 @@ def health_payload() -> dict[str, Any]:
         "max_blob_bytes": blob_limit(),
         "work_dir": work_root(),
         "work_free_bytes": shutil.disk_usage(work_root()).free,
-        "shm": (
-            {"writable": os.access("/dev/shm", os.W_OK), "free_bytes": shutil.disk_usage("/dev/shm").free}
-            if os.path.isdir("/dev/shm")
-            else None
-        ),
+        "in_memory_uploads": IN_MEMORY_UPLOADS,
         "supported_inputs": sorted(ROUTES.keys()),
     }
 
@@ -1038,10 +1050,15 @@ async def run_conversion(filename: str, target: str, fill_input, result_to_blob:
     """fill_input(path) writes the source file and returns its size."""
     source, target = resolve_route(filename, target)
     workdir = Path(tempfile.mkdtemp(prefix="mazedocs-", dir=work_root()))
-    cleanup = BackgroundTask(shutil.rmtree, workdir, ignore_errors=True)
+    input_path = workdir / f"source.{source}"
+
+    def remove_workdir() -> None:
+        release_memory_file(input_path)
+        shutil.rmtree(workdir, ignore_errors=True)
+
+    cleanup = BackgroundTask(remove_workdir)
 
     try:
-        input_path = workdir / f"source.{source}"
         size = await run_in_threadpool(fill_input, input_path)
 
         if size == 0:
@@ -1052,6 +1069,13 @@ async def run_conversion(filename: str, target: str, fill_input, result_to_blob:
             output_path = await run_in_threadpool(convert_file, input_path, source, target, workdir)
         except RuntimeError as error:
             raise HTTPException(422, str(error)) from error
+        except OSError as error:
+            if error.errno == 28:
+                raise HTTPException(
+                    507,
+                    "The converted file is too large for the server. Try fewer pages or a smaller file.",
+                ) from error
+            raise HTTPException(500, f"Conversion failed: {error}") from error
         except Exception as error:
             raise HTTPException(500, f"Conversion failed: {error}") from error
 
@@ -1068,7 +1092,7 @@ async def run_conversion(filename: str, target: str, fill_input, result_to_blob:
                 )
 
             url = await run_in_threadpool(put_result, output_path, final_name)
-            shutil.rmtree(workdir, ignore_errors=True)
+            remove_workdir()
             return Response(
                 json.dumps({"url": url, "filename": final_name}),
                 media_type="application/json",
@@ -1077,7 +1101,7 @@ async def run_conversion(filename: str, target: str, fill_input, result_to_blob:
 
         return response_for(output_path, final_name, cleanup)
     except BaseException:
-        shutil.rmtree(workdir, ignore_errors=True)
+        remove_workdir()
         raise
 
 
@@ -1095,8 +1119,17 @@ def download_blob(url: str, destination: Path) -> int:
 
     size = 0
 
+    if IN_MEMORY_UPLOADS:
+        # Keep the upload in RAM and link it in under its usual name; converters just read the path.
+        fd = os.memfd_create("mazedocs-upload")
+        _memory_files[str(destination)] = fd
+        destination.symlink_to(f"/proc/{os.getpid()}/fd/{fd}")
+        output = os.fdopen(os.dup(fd), "wb")
+    else:
+        output = destination.open("wb")
+
     try:
-        with urlopen(url, timeout=120) as source, destination.open("wb") as output:
+        with urlopen(url, timeout=120) as source, output:
             while chunk := source.read(1024 * 1024):
                 size += len(chunk)
 
