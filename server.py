@@ -985,6 +985,7 @@ def health_payload() -> dict[str, Any]:
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         # Larger files can be uploaded to Vercel Blob first, when a store is connected.
         "max_blob_bytes": MAX_FILE_BYTES if ON_VERCEL and blob_host() else 0,
+        "tmp_free_bytes": shutil.disk_usage(tempfile.gettempdir()).free,
         "supported_inputs": sorted(ROUTES.keys()),
     }
 
@@ -1080,6 +1081,14 @@ def download_blob(url: str, destination: Path) -> int:
                     )
 
                 output.write(chunk)
+    except HTTPException:
+        raise
+    except OSError as error:
+        free = shutil.disk_usage(destination.parent).free
+        raise HTTPException(
+            507,
+            f"The server ran out of room for this file ({size // 1048576} MB read, {free // 1048576} MB free): {error}",
+        ) from error
     finally:
         delete_blob(url)
 
